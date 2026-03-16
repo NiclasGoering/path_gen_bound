@@ -1,0 +1,72 @@
+checkpoints:
+  #- name: tanh
+  #  path: /home/goring/path_gen_bound/FFNN_reg/results/results_tanh/1103_train_reg_results_model2.pt
+  #- name: silu
+  #  path: /home/goring/path_gen_bound/FFNN_reg/results/results_silu/1103_train_reg_results_model2.pt
+  #- name: relu
+  #  path: /home/goring/path_gen_bound/FFNN_reg/results/results_relu/1103_train_reg_results_model2.pt
+  - name: gaussian
+    path: /home/goring/path_gen_bound/FFNN_reg/results/results_gaussian/1103_train_reg_results_model2.pt
+
+
+outdir: /home/goring/path_gen_bound/FFNN_reg/results/analysis_out4_gauss
+dataset: null
+data_root: /home/goring/path_gen_bound/data
+
+batch_size: 1024
+num_workers: 4
+device: cuda
+seed: 42
+
+train_subset: null
+test_subset: null
+stratified_subsets: true
+
+run_knn: true
+knn_k: 15
+knn_n_jobs: -1
+knn_backend: torch_exact
+knn_test_chunk_size: 1024
+knn_train_block_size: 8192
+knn_use_fp16_for_distance: false
+knn_backend_fallback_order: [torch_exact, faiss, sklearn]
+knn_metric_gate: hamming
+knn_metric_mag: euclidean
+standardize_mag: false
+
+run_gate_flip: true
+flip_probs: [0.0, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0]
+flip_layers: all
+flip_trials: 5
+
+run_mean_mag: true
+mean_mag_split: train
+mean_mag_subset: null
+
+run_mag_flip: true
+mag_flip_probs: [0.0, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0]
+mag_flip_trials: 5
+
+run_projected_mag_replace: true
+projected_mag_modes: [global_scalar, layer_scalar, neuron_mean, permuted_sample]
+projected_mag_scope: both
+projected_mag_layers: all
+projected_mag_calibration_split: train
+projected_mag_calibration_subset: null
+projected_mag_trials: 3
+projected_mag_eval_split: test
+projected_mag_eval_subset: null
+
+run_transplant: true
+transplant_scope: both
+transplant_layers: all
+transplant_pairing: [same_class, different_class]
+transplant_direction:
+  - sign_from_recipient_mag_from_donor
+  - sign_from_donor_mag_from_recipient
+transplant_eval_split: test
+transplant_eval_subset: 4096
+transplant_trials: 3
+transplant_max_pairs: 2048
+transplant_batch_pairing: true
+transplant_seed: 123
