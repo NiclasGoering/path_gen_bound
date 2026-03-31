@@ -1,19 +1,22 @@
 dataset: cifar10
 data_root: data
-output_json: Resnet/results/train_resnet_results.json
-seed: 42
+output_json: Resnet/results_inter/train_resnet_results_silu.json
+# Single seed: `42`
+# Multiple seeds: `0,1,2` -> writes `..._seed0.json`, `..._seed1.json`, `..._seed2.json`
+seed: 0,1,2
 
 architecture: resnet18
+activation: silu
 pretrained: false
 num_classes: 10
 
 epochs: 200
 n_eval: 5
-batch_size: 256
-lr: 0.1
+batch_size: 1024
+lr: 0.001
 min_lr: 0.0
 weight_decay: 0.0005
-optimizer: sgd
+optimizer: adamw
 momentum: 0.9
 scheduler: cosine
 

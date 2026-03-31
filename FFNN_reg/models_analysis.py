@@ -8,7 +8,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 
-SUPPORTED_ACTIVATIONS = {"relu", "silu", "swish", "tanh", "gaussian"}
+SUPPORTED_ACTIVATIONS = {"relu", "silu", "swish", "gelu", "tanh", "gaussian"}
 
 
 @dataclass
@@ -41,6 +41,8 @@ def apply_activation(x: torch.Tensor, activation: str) -> torch.Tensor:
         return F.relu(x)
     if activation in {"silu", "swish"}:
         return F.silu(x)
+    if activation == "gelu":
+        return F.gelu(x)
     if activation == "gaussian":
         return torch.exp(-(x.square()))
     return torch.tanh(x)
@@ -49,6 +51,8 @@ def apply_activation(x: torch.Tensor, activation: str) -> torch.Tensor:
 def init_hidden_layer(layer: nn.Linear, activation: str) -> None:
     if activation == "tanh":
         nn.init.xavier_normal_(layer.weight, gain=nn.init.calculate_gain("tanh"))
+    elif activation == "gelu":
+        nn.init.xavier_normal_(layer.weight, gain=1.0)
     elif activation == "gaussian":
         nn.init.xavier_normal_(layer.weight, gain=1.0)
     else:
@@ -59,6 +63,10 @@ def init_hidden_layer(layer: nn.Linear, activation: str) -> None:
 def signed_sign(x: torch.Tensor) -> torch.Tensor:
     sign = torch.sign(x)
     return torch.where(sign == 0, torch.ones_like(sign), sign)
+
+
+def relu_gate(x: torch.Tensor) -> torch.Tensor:
+    return (x > 0).to(torch.float32)
 
 
 class AnalysisFFNN(nn.Module):
@@ -106,10 +114,10 @@ class AnalysisFFNN(nn.Module):
             preactivation = layer(hidden)
             activation = apply_activation(preactivation, self.activation)
             if self.activation == "relu":
-                gate_feature = (preactivation > 0).to(torch.float32)
+                gate_feature = relu_gate(preactivation)
                 signed_gate = gate_feature
                 magnitude = activation.abs()
-                intervention_magnitude = preactivation.abs()
+                intervention_magnitude = magnitude
             else:
                 gate_feature = (activation > 0).to(torch.float32)
                 signed_gate = signed_sign(activation)
@@ -179,7 +187,7 @@ class AnalysisFFNN(nn.Module):
             activation = apply_activation(preactivation, self.activation)
             if layer_idx in target_layers and flip_prob > 0.0:
                 if self.activation == "relu":
-                    gate = (preactivation > 0).to(torch.float32)
+                    gate = relu_gate(preactivation)
                     magnitude = preactivation.abs()
                     mask = torch.rand(
                         gate.shape,

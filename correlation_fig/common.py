@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import json
+import math
 import random
 import sys
 from dataclasses import asdict, dataclass
@@ -13,10 +15,11 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import yaml
-from torch.optim import AdamW
+from torch.optim import AdamW, SGD
+from torch.optim.lr_scheduler import LambdaLR
 from torch.utils.data import DataLoader, Dataset, Subset
 from torchvision import datasets, transforms
-from torchvision.models import resnet18
+from torchvision.models import resnet18, resnet50
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,7 +32,7 @@ from ViT.gate_extraction import extract_vit_gates
 
 
 SUPPORTED_DATASETS = {"mnist", "cifar10", "cifar100"}
-SUPPORTED_FAMILIES = {"ffnn", "resnet18", "vit"}
+SUPPORTED_FAMILIES = {"ffnn", "resnet18", "resnet50", "vit"}
 SUPPORTED_ACTIVATIONS = {"relu", "silu", "gelu", "tanh"}
 
 
@@ -44,8 +47,14 @@ class ExperimentSpec:
     eval_batch_size: int
     max_epochs: int
     lr: float
+    min_lr: float
     tanh_lr_scale: float
     weight_decay: float
+    optimizer: str
+    momentum: float
+    scheduler: str
+    warmup_epochs: int
+    label_smoothing: float
     no_amp: bool
     knn_k: int
     knn_test_chunk_size: int
@@ -80,7 +89,9 @@ def seed_everything(seed: int) -> None:
 
 def write_json(path: Path, payload: dict[str, object]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    temp_path = path.with_name(f".{path.name}.tmp")
+    temp_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    temp_path.replace(path)
 
 
 def activation_name_to_module(name: str) -> nn.Module:
@@ -136,21 +147,58 @@ def build_dataset(dataset_name: str, family: str) -> tuple[Dataset[Any], Dataset
         in_channels = 3
         num_classes = 100
 
-    transform_ops = [transforms.ToTensor(), transforms.Normalize(mean, std)]
-    transform = transforms.Compose(transform_ops)
+    test_transform = transforms.Compose([transforms.ToTensor(), transforms.Normalize(mean, std)])
     root = str(ROOT / "data")
 
     if dataset == "mnist":
-        train_ds = datasets.MNIST(root=root, train=True, transform=transform, download=True)
-        test_ds = datasets.MNIST(root=root, train=False, transform=transform, download=True)
+        train_ds = datasets.MNIST(root=root, train=True, transform=test_transform, download=True)
+        test_ds = datasets.MNIST(root=root, train=False, transform=test_transform, download=True)
     elif dataset == "cifar10":
-        train_ds = datasets.CIFAR10(root=root, train=True, transform=transform, download=True)
-        test_ds = datasets.CIFAR10(root=root, train=False, transform=transform, download=True)
+        train_ds = datasets.CIFAR10(root=root, train=True, transform=test_transform, download=True)
+        test_ds = datasets.CIFAR10(root=root, train=False, transform=test_transform, download=True)
     else:
-        train_ds = datasets.CIFAR100(root=root, train=True, transform=transform, download=True)
-        test_ds = datasets.CIFAR100(root=root, train=False, transform=transform, download=True)
+        train_ds = datasets.CIFAR100(root=root, train=True, transform=test_transform, download=True)
+        test_ds = datasets.CIFAR100(root=root, train=False, transform=test_transform, download=True)
 
     return train_ds, test_ds, in_channels, num_classes, image_size
+
+
+def build_training_transform(dataset_name: str, family: str, image_size: int) -> transforms.Compose | None:
+    dataset = str(dataset_name).lower()
+    normalized_family = str(family).lower()
+    if dataset == "mnist":
+        return None
+
+    stats = {
+        "cifar10": ((0.4914, 0.4822, 0.4465), (0.2470, 0.2435, 0.2616)),
+        "cifar100": ((0.5071, 0.4867, 0.4408), (0.2675, 0.2565, 0.2761)),
+    }
+    if dataset not in stats:
+        return None
+
+    mean, std = stats[dataset]
+    if normalized_family in {"resnet18", "resnet50", "vit"}:
+        return transforms.Compose(
+            [
+                transforms.RandomCrop(image_size, padding=4),
+                transforms.RandomHorizontalFlip(),
+                transforms.ToTensor(),
+                transforms.Normalize(mean, std),
+            ]
+        )
+    return transforms.Compose([transforms.ToTensor(), transforms.Normalize(mean, std)])
+
+
+def build_training_subset(base_subset: Subset[Any], dataset_name: str, family: str, image_size: int) -> Subset[Any]:
+    train_transform = build_training_transform(dataset_name, family, image_size)
+    if train_transform is None:
+        return base_subset
+
+    augmented_dataset = copy.copy(base_subset.dataset)
+    if not hasattr(augmented_dataset, "transform"):
+        return base_subset
+    augmented_dataset.transform = train_transform
+    return Subset(augmented_dataset, list(base_subset.indices))
 
 
 def sample_subset(dataset: Dataset[Any], subset_size: int, seed: int) -> Subset[Any]:
@@ -297,8 +345,8 @@ def build_model(spec: ExperimentSpec, in_channels: int, num_classes: int, image_
             activation=spec.activation,
             num_classes=num_classes,
         )
-    if spec.family == "resnet18":
-        model = resnet18(weights=None, num_classes=num_classes)
+    if spec.family in {"resnet18", "resnet50"}:
+        model = resnet18(weights=None, num_classes=num_classes) if spec.family == "resnet18" else resnet50(weights=None, num_classes=num_classes)
         model.conv1 = nn.Conv2d(in_channels, 64, kernel_size=3, stride=1, padding=1, bias=False)
         model.maxpool = nn.Identity()
         model.fc = nn.Linear(model.fc.in_features, num_classes)
@@ -338,13 +386,42 @@ def train_model(
     model: nn.Module,
     train_loader: DataLoader,
     train_eval_loader: DataLoader,
-    test_loader: DataLoader,
+    test_loader: DataLoader | None,
     device: torch.device,
     spec: ExperimentSpec,
 ) -> dict[str, float]:
     model.to(device)
     lr = spec.lr * (spec.tanh_lr_scale if spec.activation == "tanh" else 1.0)
-    optimizer = AdamW(model.parameters(), lr=lr, weight_decay=spec.weight_decay)
+    optimizer_name = str(spec.optimizer).strip().lower()
+    if optimizer_name == "adamw":
+        optimizer = AdamW(model.parameters(), lr=lr, weight_decay=spec.weight_decay)
+    elif optimizer_name == "sgd":
+        optimizer = SGD(model.parameters(), lr=lr, momentum=spec.momentum, weight_decay=spec.weight_decay, nesterov=True)
+    else:
+        raise ValueError(f"Unsupported optimizer '{spec.optimizer}'")
+
+    scheduler = None
+    scheduler_name = str(spec.scheduler).strip().lower()
+    if scheduler_name == "cosine":
+        warmup_epochs = max(int(spec.warmup_epochs), 0)
+        total_epochs = max(int(spec.max_epochs), 1)
+        min_lr = float(spec.min_lr)
+        min_lr_ratio = min_lr / lr if lr > 0 else 0.0
+
+        def lr_lambda(epoch_index: int) -> float:
+            if warmup_epochs > 0 and epoch_index < warmup_epochs:
+                return float(epoch_index + 1) / float(warmup_epochs)
+            if total_epochs <= warmup_epochs:
+                return min_lr_ratio
+            progress = float(epoch_index - warmup_epochs + 1) / float(total_epochs - warmup_epochs)
+            progress = min(max(progress, 0.0), 1.0)
+            cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
+            return min_lr_ratio + (1.0 - min_lr_ratio) * cosine
+
+        scheduler = LambdaLR(optimizer, lr_lambda=lr_lambda)
+    elif scheduler_name not in {"none", ""}:
+        raise ValueError(f"Unsupported scheduler '{spec.scheduler}'")
+
     use_amp = (not spec.no_amp) and device.type == "cuda"
     scaler = torch.amp.GradScaler(device.type, enabled=use_amp)
 
@@ -359,14 +436,17 @@ def train_model(
             optimizer.zero_grad(set_to_none=True)
             with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=use_amp):
                 logits = model(x)
-                loss = F.cross_entropy(logits, y)
+                loss = F.cross_entropy(logits, y, label_smoothing=float(spec.label_smoothing))
             scaler.scale(loss).backward()
             scaler.step(optimizer)
             scaler.update()
 
         epochs_trained = epoch
+        if scheduler is not None:
+            scheduler.step()
         train_accuracy = evaluate_accuracy(model, train_eval_loader, device)
-        test_accuracy = evaluate_accuracy(model, test_loader, device)
+        if test_loader is not None:
+            test_accuracy = evaluate_accuracy(model, test_loader, device)
         if train_accuracy >= 1.0:
             break
 
@@ -374,7 +454,7 @@ def train_model(
         "epochs_trained": float(epochs_trained),
         "train_accuracy": float(train_accuracy),
         "test_accuracy": float(test_accuracy),
-        "learning_rate": float(lr),
+        "learning_rate": float(optimizer.param_groups[0]["lr"]),
     }
 
 
@@ -383,8 +463,17 @@ def reduce_resnet_sign_tensor(sign_tensor: torch.Tensor, pool_size: int) -> torc
     return sign_minus(pooled).flatten(1)
 
 
+def reduce_resnet_avg_tensor(tensor: torch.Tensor, pool_size: int) -> torch.Tensor:
+    pooled = F.adaptive_avg_pool2d(tensor.to(torch.float32), (pool_size, pool_size))
+    return pooled.flatten(1)
+
+
 def tensor_to_sign_feature(tensor: torch.Tensor) -> torch.Tensor:
     return sign_minus(tensor).flatten(1)
+
+
+def reduce_resnet_gate_tensor(tensor: torch.Tensor, pool_size: int) -> torch.Tensor:
+    return sign_minus(reduce_resnet_avg_tensor(tensor, pool_size))
 
 
 def collect_tail_sign_features(
@@ -410,14 +499,14 @@ def collect_tail_sign_features(
                     "default": [layer.sign.flatten(1).to(torch.int8).cpu() for layer in artifacts.layers]
                 }
                 batch_names = [f"layer_{layer.layer_index}" for layer in artifacts.layers]
-            elif family == "resnet18":
+            elif family in {"resnet18", "resnet50"}:
                 artifacts = extract_basicblock_resnet_gates(model, x)
                 batch_feature_map = {
                     "default": [
                         torch.cat(
                             [
-                                reduce_resnet_sign_tensor(block.branch_sign, resnet_pool_size),
-                                reduce_resnet_sign_tensor(block.output_sign, resnet_pool_size),
+                                reduce_resnet_gate_tensor(block.branch_activation, resnet_pool_size),
+                                reduce_resnet_gate_tensor(block.output_activation, resnet_pool_size),
                             ],
                             dim=1,
                         ).to(torch.int8).cpu()
@@ -430,7 +519,7 @@ def collect_tail_sign_features(
                 batch_feature_map = {
                     "block_output_sign": [block.output_sign.flatten(1).to(torch.int8).cpu() for block in artifacts.blocks],
                     "attention_residual_sign": [
-                        block.attention_residual_sign.flatten(1).to(torch.int8).cpu() for block in artifacts.blocks
+                        block.attention_sign.flatten(1).to(torch.int8).cpu() for block in artifacts.blocks
                     ],
                     "mlp_hidden_sign": [block.mlp_hidden_sign.flatten(1).to(torch.int8).cpu() for block in artifacts.blocks],
                 }
@@ -486,19 +575,33 @@ def knn_predict_sign(
 ) -> torch.Tensor:
     effective_k = max(1, min(int(k), int(train_features.size(0))))
     compute_dtype = torch.float16 if use_fp16_distance and device.type == "cuda" else torch.float32
+    use_int8_matmul = (
+        train_features.dtype == torch.int8
+        and test_features.dtype == torch.int8
+        and device.type == "cuda"
+        and hasattr(torch, "_int_mm")
+        and train_features.ndim == 2
+        and test_features.ndim == 2
+        and train_features.size(1) == test_features.size(1)
+        and train_features.size(1) % 16 == 0
+    )
+    feature_dtype = torch.int8 if use_int8_matmul else compute_dtype
     train_labels_device = train_labels.to(device=device, dtype=torch.long, non_blocking=True)
     num_classes = int(train_labels.max().item()) + 1
     predictions: list[torch.Tensor] = []
 
     for test_start in range(0, test_features.size(0), test_chunk_size):
         test_end = min(test_start + test_chunk_size, test_features.size(0))
-        query = test_features[test_start:test_end].to(device=device, dtype=compute_dtype, non_blocking=True)
+        query = test_features[test_start:test_end].to(device=device, dtype=feature_dtype, non_blocking=True)
         best_scores = torch.full((query.size(0), effective_k), -float("inf"), device=device)
         best_labels = torch.zeros((query.size(0), effective_k), device=device, dtype=torch.long)
         for train_start in range(0, train_features.size(0), train_block_size):
             train_end = min(train_start + train_block_size, train_features.size(0))
-            bank = train_features[train_start:train_end].to(device=device, dtype=compute_dtype, non_blocking=True)
-            scores = (query @ bank.T).to(torch.float32)
+            bank = train_features[train_start:train_end].to(device=device, dtype=feature_dtype, non_blocking=True)
+            if use_int8_matmul:
+                scores = torch._int_mm(query.contiguous(), bank.transpose(0, 1).contiguous()).to(torch.float32)
+            else:
+                scores = (query @ bank.T).to(torch.float32)
             candidate_labels = train_labels_device[train_start:train_end].unsqueeze(0).expand(query.size(0), -1)
             merged_scores = torch.cat([best_scores, scores], dim=1)
             merged_labels = torch.cat([best_labels, candidate_labels], dim=1)
@@ -549,9 +652,10 @@ def compute_gate_knn_errors(
 def run_single_experiment(spec: ExperimentSpec, device: torch.device) -> dict[str, object]:
     seed_everything(spec.seed)
     train_full, test_ds, in_channels, num_classes, image_size = build_dataset(spec.dataset, spec.family)
-    train_ds = sample_subset(train_full, spec.subset_size, spec.seed)
+    train_eval_ds = sample_subset(train_full, spec.subset_size, spec.seed)
+    train_ds = build_training_subset(train_eval_ds, spec.dataset, spec.family, image_size)
     train_loader = build_loader(train_ds, spec.batch_size, True, spec.num_workers)
-    train_eval_loader = build_loader(train_ds, spec.eval_batch_size, False, spec.num_workers)
+    train_eval_loader = build_loader(train_eval_ds, spec.eval_batch_size, False, spec.num_workers)
     test_loader = build_loader(test_ds, spec.eval_batch_size, False, spec.num_workers)
 
     model = build_model(spec, in_channels=in_channels, num_classes=num_classes, image_size=image_size)
@@ -668,16 +772,58 @@ def expand_experiments(config: dict[str, Any]) -> list[ExperimentSpec]:
     output_dir = Path(str(config["output_json"])).with_suffix("")
     specs: list[ExperimentSpec] = []
     families = [str(item).lower() for item in config["families"]]
+    raw_subset_sizes = list(config["subset_sizes"])
+    profile_overrides = config.get("profile_overrides", {})
+    global_max_dataset_size = config.get("max_dataset_size")
+    per_dataset_max_sizes = config.get("max_dataset_sizes", {})
+    if not isinstance(profile_overrides, dict):
+        raise ValueError("profile_overrides must be a mapping when provided")
+    if global_max_dataset_size is not None:
+        global_max_dataset_size = int(global_max_dataset_size)
+    if not isinstance(per_dataset_max_sizes, dict):
+        raise ValueError("max_dataset_sizes must be a mapping when provided")
     for family in families:
         if family not in SUPPORTED_FAMILIES:
             raise ValueError(f"Unsupported family '{family}'")
     for dataset in [str(item).lower() for item in config["datasets"]]:
-        for subset_size in [int(item) for item in config["subset_sizes"]]:
+        dataset_full_size = len(build_dataset(dataset, families[0])[0])
+        dataset_cap = per_dataset_max_sizes.get(dataset, global_max_dataset_size)
+        if dataset_cap is not None:
+            dataset_cap = int(dataset_cap)
+        effective_subset_sizes: list[int] = []
+        seen_subset_sizes: set[int] = set()
+        for raw_subset_size in raw_subset_sizes:
+            if isinstance(raw_subset_size, str) and raw_subset_size.strip().lower() in {
+                "max_dataset_size",
+                "max_dataset_sizes",
+                "max",
+                "full",
+                "full_dataset",
+                "full_dataset_size",
+            }:
+                requested_size = dataset_full_size
+            else:
+                requested_size = int(raw_subset_size)
+            effective_size = min(requested_size, dataset_cap) if dataset_cap is not None else requested_size
+            if effective_size not in seen_subset_sizes:
+                seen_subset_sizes.add(effective_size)
+                effective_subset_sizes.append(effective_size)
+        for subset_size in effective_subset_sizes:
             for seed in [int(item) for item in config["seeds"]]:
                 for activation in [str(item).lower() for item in config["activations"]]:
                     if activation not in SUPPORTED_ACTIVATIONS:
                         raise ValueError(f"Unsupported activation '{activation}'")
                     for family in families:
+                        family_overrides = profile_overrides.get(family, {})
+                        if family_overrides is None:
+                            family_overrides = {}
+                        if not isinstance(family_overrides, dict):
+                            raise ValueError(f"profile_overrides.{family} must be a mapping")
+                        dataset_overrides = family_overrides.get(dataset, {})
+                        if dataset_overrides is None:
+                            dataset_overrides = {}
+                        if not isinstance(dataset_overrides, dict):
+                            raise ValueError(f"profile_overrides.{family}.{dataset} must be a mapping")
                         stem = f"{family}_{dataset}_{subset_size}_{activation}_seed{seed}"
                         specs.append(
                             ExperimentSpec(
@@ -686,12 +832,18 @@ def expand_experiments(config: dict[str, Any]) -> list[ExperimentSpec]:
                                 subset_size=subset_size,
                                 seed=seed,
                                 activation=activation,
-                                batch_size=int(config["batch_size"]),
-                                eval_batch_size=int(config["eval_batch_size"]),
-                                max_epochs=int(config["max_epochs"]),
-                                lr=float(config["lr"]),
-                                tanh_lr_scale=float(config["tanh_lr_scale"]),
-                                weight_decay=float(config["weight_decay"]),
+                                batch_size=int(dataset_overrides.get("batch_size", config["batch_size"])),
+                                eval_batch_size=int(dataset_overrides.get("eval_batch_size", config["eval_batch_size"])),
+                                max_epochs=int(dataset_overrides.get("max_epochs", config["max_epochs"])),
+                                lr=float(dataset_overrides.get("lr", config["lr"])),
+                                min_lr=float(dataset_overrides.get("min_lr", config.get("min_lr", 0.0))),
+                                tanh_lr_scale=float(dataset_overrides.get("tanh_lr_scale", config["tanh_lr_scale"])),
+                                weight_decay=float(dataset_overrides.get("weight_decay", config["weight_decay"])),
+                                optimizer=str(dataset_overrides.get("optimizer", config.get("optimizer", "adamw"))),
+                                momentum=float(dataset_overrides.get("momentum", config.get("momentum", 0.9))),
+                                scheduler=str(dataset_overrides.get("scheduler", config.get("scheduler", "none"))),
+                                warmup_epochs=int(dataset_overrides.get("warmup_epochs", config.get("warmup_epochs", 0))),
+                                label_smoothing=float(dataset_overrides.get("label_smoothing", config.get("label_smoothing", 0.0))),
                                 no_amp=bool(config.get("no_amp", False)),
                                 knn_k=int(config["knn_k"]),
                                 knn_test_chunk_size=int(config["knn_test_chunk_size"]),
@@ -700,17 +852,19 @@ def expand_experiments(config: dict[str, Any]) -> list[ExperimentSpec]:
                                 last_layer_spans=[int(item) for item in config["last_layer_spans"]],
                                 max_saved_layers=max(int(item) for item in config["last_layer_spans"]),
                                 num_workers=int(config.get("num_workers", 0)),
-                                ffnn_hidden_dim=int(config["ffnn_hidden_dim"]),
-                                ffnn_depth=int(config["ffnn_depth"]),
-                                resnet_pool_size=int(config["resnet_pool_size"]),
-                                vit_patch_size=int(config["vit_patch_size"]),
-                                vit_embed_dim=int(config["vit_embed_dim"]),
-                                vit_depth=int(config["vit_depth"]),
-                                vit_num_heads=int(config["vit_num_heads"]),
-                                vit_mlp_ratio=float(config["vit_mlp_ratio"]),
-                                vit_dropout=float(config["vit_dropout"]),
+                                ffnn_hidden_dim=int(dataset_overrides.get("ffnn_hidden_dim", config["ffnn_hidden_dim"])),
+                                ffnn_depth=int(dataset_overrides.get("ffnn_depth", config["ffnn_depth"])),
+                                resnet_pool_size=int(dataset_overrides.get("resnet_pool_size", config["resnet_pool_size"])),
+                                vit_patch_size=int(dataset_overrides.get("vit_patch_size", config["vit_patch_size"])),
+                                vit_embed_dim=int(dataset_overrides.get("vit_embed_dim", config["vit_embed_dim"])),
+                                vit_depth=int(dataset_overrides.get("vit_depth", config["vit_depth"])),
+                                vit_num_heads=int(dataset_overrides.get("vit_num_heads", config["vit_num_heads"])),
+                                vit_mlp_ratio=float(dataset_overrides.get("vit_mlp_ratio", config["vit_mlp_ratio"])),
+                                vit_dropout=float(dataset_overrides.get("vit_dropout", config["vit_dropout"])),
                                 vit_token_indices=(
-                                    [int(item) for item in config["vit_token_indices"]]
+                                    [int(item) for item in dataset_overrides["vit_token_indices"]]
+                                    if dataset_overrides.get("vit_token_indices") is not None
+                                    else [int(item) for item in config["vit_token_indices"]]
                                     if config.get("vit_token_indices") is not None
                                     else None
                                 ),

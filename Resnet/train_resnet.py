@@ -13,7 +13,7 @@ from torch.optim import AdamW, SGD
 from torch.optim.lr_scheduler import CosineAnnealingLR
 from torch.utils.data import DataLoader
 from torchvision import datasets, transforms
-from torchvision.models import ResNet18_Weights, ResNet34_Weights, resnet18, resnet34
+from torchvision.models import ResNet18_Weights, ResNet34_Weights, ResNet50_Weights, resnet18, resnet34, resnet50
 
 
 CONFIG_PATH = Path(__file__).with_name("train_resnet.yaml")
@@ -114,9 +114,23 @@ def build_loader(dataset, batch_size: int, shuffle: bool, num_workers: int) -> D
     )
 
 
+def build_activation(name: str) -> nn.Module:
+    activation_name = name.lower()
+    if activation_name == "relu":
+        return nn.ReLU(inplace=True)
+    if activation_name == "gelu":
+        return nn.GELU()
+    if activation_name == "silu":
+        return nn.SiLU(inplace=True)
+    if activation_name == "tanh":
+        return nn.Tanh()
+    raise ValueError("Unsupported activation. Expected one of: relu, gelu, silu, tanh")
+
+
 def build_resnet(config: dict[str, Any], input_channels: int, num_classes: int) -> nn.Module:
     arch = str(config.get("architecture", "resnet18")).lower()
     pretrained = bool(config.get("pretrained", False))
+    activation_name = str(config.get("activation", "relu")).lower()
 
     if arch == "resnet18":
         weights = ResNet18_Weights.DEFAULT if pretrained else None
@@ -124,8 +138,11 @@ def build_resnet(config: dict[str, Any], input_channels: int, num_classes: int) 
     elif arch == "resnet34":
         weights = ResNet34_Weights.DEFAULT if pretrained else None
         model = resnet34(weights=weights, num_classes=num_classes)
+    elif arch == "resnet50":
+        weights = ResNet50_Weights.DEFAULT if pretrained else None
+        model = resnet50(weights=weights, num_classes=num_classes)
     else:
-        raise ValueError("Unsupported architecture. Expected one of: resnet18, resnet34")
+        raise ValueError("Unsupported architecture. Expected one of: resnet18, resnet34, resnet50")
 
     # CIFAR/SVHN-style stem works better for 32x32 inputs than the ImageNet default.
     model.conv1 = nn.Conv2d(
@@ -138,6 +155,12 @@ def build_resnet(config: dict[str, Any], input_channels: int, num_classes: int) 
     )
     model.maxpool = nn.Identity()
     model.fc = nn.Linear(model.fc.in_features, num_classes)
+    model.relu = build_activation(activation_name)
+
+    for layer_name in ("layer1", "layer2", "layer3", "layer4"):
+        layer = getattr(model, layer_name)
+        for block in layer:
+            block.relu = build_activation(activation_name)
 
     if pretrained:
         nn.init.normal_(model.conv1.weight, mean=0.0, std=0.02)
@@ -205,6 +228,27 @@ def write_split_indices(
     write_result_json(output_path, payload)
 
 
+def parse_seed_values(raw_seed: Any) -> list[int]:
+    if isinstance(raw_seed, int):
+        return [raw_seed]
+    if isinstance(raw_seed, str):
+        parts = [part.strip() for part in raw_seed.split(",") if part.strip()]
+        if not parts:
+            raise ValueError("seed must not be empty")
+        return [int(part) for part in parts]
+    if isinstance(raw_seed, list):
+        if not raw_seed:
+            raise ValueError("seed list must not be empty")
+        return [int(item) for item in raw_seed]
+    raise ValueError("seed must be an int, a comma-separated string, or a list of ints")
+
+
+def append_seed_suffix(output_path: Path | None, seed: int, multi_seed: bool) -> Path | None:
+    if output_path is None or not multi_seed:
+        return output_path
+    return output_path.with_name(f"{output_path.stem}_seed{seed}{output_path.suffix}")
+
+
 def build_model_checkpoint(
     model: nn.Module,
     train_accuracy: float,
@@ -224,8 +268,7 @@ def build_model_checkpoint(
     }
 
 
-def main() -> None:
-    config = load_config(CONFIG_PATH)
+def run_training(config: dict[str, Any]) -> dict[str, object]:
     seed_everything(int(config["seed"]))
     device = resolve_device(str(config["device"]))
 
@@ -352,7 +395,32 @@ def main() -> None:
             model_output_path,
         )
 
-    print(json.dumps(result))
+    return result
+
+
+def main() -> None:
+    base_config = load_config(CONFIG_PATH)
+    seed_values = parse_seed_values(base_config["seed"])
+    multi_seed = len(seed_values) > 1
+    results: list[dict[str, object]] = []
+
+    output_json = str(base_config["output_json"]).strip()
+    output_path = Path(output_json) if output_json else None
+
+    for seed in seed_values:
+        config = dict(base_config)
+        config["seed"] = int(seed)
+        config["output_json"] = (
+            str(append_seed_suffix(output_path, int(seed), multi_seed))
+            if output_path is not None
+            else ""
+        )
+        result = run_training(config)
+        results.append(result)
+        print(json.dumps({"seed": int(seed), **result}))
+
+    if multi_seed:
+        print(json.dumps({"runs": results}))
 
 
 if __name__ == "__main__":

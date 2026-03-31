@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 import matplotlib.pyplot as plt
+from matplotlib.ticker import FixedLocator, FixedFormatter, NullFormatter
 
 from slim_plotter import apply, color
 
@@ -12,9 +13,9 @@ from slim_plotter import apply, color
 FAMILIES = ["ffnn", "resnet18", "vit"]
 ACTIVATIONS = ["relu", "silu", "gelu", "tanh"]
 DATASET_COLORS = {
-    "mnist": color("green"),
-    "cifar10": color("red"),
-    "cifar100": color("purple"),
+    "mnist": color("red"),
+    "cifar10": color("blue"),
+    "cifar100": "#8FD3FF",
 }
 TRAIN_SET_SIZES = {
     "mnist": 60_000,
@@ -23,6 +24,14 @@ TRAIN_SET_SIZES = {
 }
 MARKER_SIZE_MIN = 64.0
 MARKER_SIZE_MAX = 88.0
+AXIS_TICKS = [0.0, 0.5, 1.0]
+AXIS_TICK_LABELS = ["0", "0.5", "1.0"]
+MINOR_AXIS_TICKS = [index / 10 for index in range(11)]
+TITLE_FONT_SIZE = 24
+SUBPLOT_TITLE_FONT_SIZE = 18
+AXIS_LABEL_FONT_SIZE = 17
+TICK_LABEL_FONT_SIZE = 14
+LEGEND_FONT_SIZE = 16
 
 
 def load_results(path: Path) -> list[dict[str, object]]:
@@ -75,11 +84,11 @@ def main() -> None:
     fig, axes = plt.subplots(
         nrows=nrows,
         ncols=ncols,
-        figsize=(9.2, 7.4),
+        figsize=(12.4, 9.6),
         sharex=True,
         sharey=True,
     )
-    fig.subplots_adjust(left=0.08, right=0.99, bottom=0.09, top=0.86, wspace=0.12, hspace=0.12)
+    fig.subplots_adjust(left=0.14, right=0.99, bottom=0.14, top=0.82, wspace=0.22, hspace=0.16)
 
     legend_handles = {}
 
@@ -106,9 +115,10 @@ def main() -> None:
                     s=marker_size,
                     alpha=0.9,
                     color=DATASET_COLORS[dataset],
-                    edgecolors=color("greyblack"),
-                    linewidths=0.25,
+                    edgecolors="white",
+                    linewidths=0.5,
                     label=dataset,
+                    zorder=2,
                 )
                 legend_handles.setdefault(dataset, scatter)
 
@@ -123,17 +133,27 @@ def main() -> None:
             )
             ax.set_xlim(0.0, 1.0)
             ax.set_ylim(0.0, 1.0)
-            ax.minorticks_on()
+            ax.xaxis.set_major_locator(FixedLocator(AXIS_TICKS))
+            ax.yaxis.set_major_locator(FixedLocator(AXIS_TICKS))
+            ax.xaxis.set_minor_locator(FixedLocator(MINOR_AXIS_TICKS))
+            ax.yaxis.set_minor_locator(FixedLocator(MINOR_AXIS_TICKS))
+            ax.xaxis.set_major_formatter(FixedFormatter(AXIS_TICK_LABELS))
+            ax.yaxis.set_major_formatter(FixedFormatter(AXIS_TICK_LABELS))
+            ax.xaxis.set_minor_formatter(NullFormatter())
+            ax.yaxis.set_minor_formatter(NullFormatter())
+            ax.tick_params(axis="both", which="major", labelsize=TICK_LABEL_FONT_SIZE)
+            ax.tick_params(axis="both", which="minor", length=3, width=0.8, color="black")
             ax.grid(False)
 
             if row_index == 0:
-                ax.set_title(activation)
+                ax.set_title(activation, fontsize=SUBPLOT_TITLE_FONT_SIZE)
             if col_index == 0:
                 ax.set_ylabel(
-                    f"{family.upper() if family == 'vit' else family}\nGate-kNN last-layer accuracy"
+                    f"{family.upper() if family == 'vit' else family}\nGate-kNN last-layer accuracy",
+                    fontsize=AXIS_LABEL_FONT_SIZE,
                 )
-            if row_index == nrows - 1:
-                ax.set_xlabel("Full model test accuracy")
+            if row_index != nrows - 1:
+                ax.tick_params(axis="x", which="major", labelbottom=False)
 
     fig.legend(
         [legend_handles[name] for name in DATASET_COLORS if name in legend_handles],
@@ -141,9 +161,10 @@ def main() -> None:
         loc="upper center",
         ncol=len(legend_handles),
         frameon=False,
-        bbox_to_anchor=(0.5, 0.93),
+        bbox_to_anchor=(0.5, 0.885),
+        fontsize=LEGEND_FONT_SIZE,
     )
-    fig.suptitle("Last-Layer Gate-kNN vs Full Model Test Accuracy", y=0.965)
+    fig.supxlabel("Full model test accuracy", y=0.06, fontsize=AXIS_LABEL_FONT_SIZE)
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(args.output)

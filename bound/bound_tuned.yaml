@@ -1,0 +1,228 @@
+output_json: bound/results/bound_results_fold_tuned4.json
+python_executable: python
+experiment_type: fold
+
+families:
+  - ffnn
+  - resnet18
+  - resnet50
+  - vit
+
+datasets:
+  - mnist
+  - cifar10
+  - cifar100
+
+subset_sizes:
+  - max_dataset_sizes
+
+# Optional cap: any requested subset size above this is replaced by this value.
+# You can also use `max_dataset_sizes: {mnist: ..., cifar10: ...}` for per-dataset caps.
+# Inside `subset_sizes`, the special token `max_dataset_sizes` means:
+# use the full available training set size for each dataset.
+# max_dataset_size: 10000
+
+seeds:
+  - 0
+  - 1
+  - 2
+
+activations:
+  - relu
+  - silu
+
+
+gpu_ids:
+ 
+  - 2
+  - 3
+
+# Global fallbacks. Per-family/per-dataset values below override these.
+batch_size: 256
+eval_batch_size: 512
+max_epochs: 200
+lr: 0.0003
+min_lr: 0.0
+tanh_lr_scale: 0.2
+weight_decay: 0.0001
+optimizer: adamw
+momentum: 0.9
+scheduler: cosine
+warmup_epochs: 0
+label_smoothing: 0.0
+num_workers: 4
+no_amp: false
+
+knn_test_chunk_size: 8192
+knn_train_block_size: 65536
+use_fp16_distance: true
+
+ffnn_hidden_dim: 1024
+ffnn_depth: 6
+
+resnet_pool_size: 2
+
+vit_patch_size: 4
+vit_embed_dim: 256
+vit_depth: 6
+vit_num_heads: 8
+vit_mlp_ratio: 4.0
+vit_dropout: 0.0
+vit_token_indices:
+  - 0
+
+# Practical recipes:
+# - ResNet CIFAR recipes are based on the standard SGD family used in He et al.
+# - ViT recipes are adapted from the AdamW + cosine + warmup style used by ViT/DeiT.
+# - FFNN recipes are pragmatic repo-local defaults, since there is no single canonical
+#   "best" small-data recipe comparable to ResNet/ViT image baselines.
+profile_overrides:
+  ffnn:
+    mnist:
+      batch_size: 512
+      eval_batch_size: 1024
+      max_epochs: 150
+      optimizer: adamw
+      scheduler: cosine
+      lr: 0.001
+      min_lr: 1.0e-5
+      weight_decay: 1.0e-5
+    cifar10:
+      batch_size: 512
+      eval_batch_size: 1024
+      max_epochs: 300
+      optimizer: adamw
+      scheduler: cosine
+      lr: 0.0005
+      min_lr: 1.0e-5
+      weight_decay: 2.0e-5
+    cifar100:
+      batch_size: 512
+      eval_batch_size: 1024
+      max_epochs: 400
+      optimizer: adamw
+      scheduler: cosine
+      lr: 0.0003
+      min_lr: 1.0e-5
+      weight_decay: 2.0e-5
+
+  resnet18:
+    mnist:
+      batch_size: 256
+      eval_batch_size: 512
+      max_epochs: 120
+      optimizer: sgd
+      scheduler: cosine
+      lr: 0.05
+      min_lr: 1.0e-4
+      momentum: 0.9
+      weight_decay: 1.0e-4
+    cifar10:
+      batch_size: 128
+      eval_batch_size: 256
+      max_epochs: 200
+      optimizer: sgd
+      scheduler: cosine
+      lr: 0.1
+      min_lr: 1.0e-4
+      momentum: 0.9
+      weight_decay: 5.0e-4
+      label_smoothing: 0.0
+    cifar100:
+      batch_size: 128
+      eval_batch_size: 256
+      max_epochs: 240
+      optimizer: sgd
+      scheduler: cosine
+      lr: 0.1
+      min_lr: 1.0e-4
+      momentum: 0.9
+      weight_decay: 5.0e-4
+      label_smoothing: 0.1
+
+  resnet50:
+    mnist:
+      batch_size: 128
+      eval_batch_size: 256
+      max_epochs: 120
+      optimizer: sgd
+      scheduler: cosine
+      lr: 0.05
+      min_lr: 1.0e-4
+      momentum: 0.9
+      weight_decay: 1.0e-4
+    cifar10:
+      batch_size: 128
+      eval_batch_size: 256
+      max_epochs: 240
+      optimizer: sgd
+      scheduler: cosine
+      lr: 0.1
+      min_lr: 1.0e-4
+      momentum: 0.9
+      weight_decay: 5.0e-4
+      label_smoothing: 0.0
+    cifar100:
+      batch_size: 128
+      eval_batch_size: 256
+      max_epochs: 300
+      optimizer: sgd
+      scheduler: cosine
+      lr: 0.1
+      min_lr: 1.0e-4
+      momentum: 0.9
+      weight_decay: 5.0e-4
+      label_smoothing: 0.1
+
+  vit:
+    mnist:
+      batch_size: 256
+      eval_batch_size: 512
+      max_epochs: 200
+      optimizer: adamw
+      scheduler: cosine
+      lr: 0.0005
+      min_lr: 1.0e-5
+      weight_decay: 0.01
+      warmup_epochs: 10
+      label_smoothing: 0.0
+      vit_embed_dim: 192
+      vit_depth: 4
+      vit_num_heads: 3
+      vit_mlp_ratio: 4.0
+      vit_dropout: 0.0
+    cifar10:
+      batch_size: 128
+      eval_batch_size: 256
+      max_epochs: 300
+      optimizer: adamw
+      scheduler: cosine
+      lr: 0.0005
+      min_lr: 1.0e-5
+      weight_decay: 0.05
+      warmup_epochs: 10
+      label_smoothing: 0.1
+      vit_embed_dim: 256
+      vit_depth: 6
+      vit_num_heads: 8
+      vit_mlp_ratio: 4.0
+      vit_dropout: 0.0
+    cifar100:
+      batch_size: 128
+      eval_batch_size: 256
+      max_epochs: 300
+      optimizer: adamw
+      scheduler: cosine
+      lr: 0.0005
+      min_lr: 1.0e-5
+      weight_decay: 0.05
+      warmup_epochs: 10
+      label_smoothing: 0.1
+      vit_embed_dim: 256
+      vit_depth: 6
+      vit_num_heads: 8
+      vit_mlp_ratio: 4.0
+      vit_dropout: 0.0
+
+poll_interval_seconds: 5.0
+cleanup_temp: false

@@ -95,9 +95,9 @@ def resolve_device(device_arg: str) -> torch.device:
 
 def resolve_activation_name(activation: str) -> str:
     name = activation.strip().lower()
-    if name not in {"relu", "silu", "swish", "tanh", "gaussian"}:
+    if name not in {"relu", "silu", "swish", "gelu", "tanh", "gaussian"}:
         raise ValueError(
-            f"Unsupported activation '{activation}'. Expected one of: relu, silu, swish, tanh, gaussian"
+            f"Unsupported activation '{activation}'. Expected one of: relu, silu, swish, gelu, tanh, gaussian"
         )
     return name
 
@@ -109,6 +109,9 @@ def init_hidden_layer(layer: nn.Linear, activation: str) -> None:
     if activation == "gaussian":
         nn.init.xavier_normal_(layer.weight, gain=1.0)
         return
+    if activation == "gelu":
+        nn.init.xavier_normal_(layer.weight, gain=1.0)
+        return
     nn.init.kaiming_normal_(layer.weight, nonlinearity="relu")
 
 
@@ -117,6 +120,8 @@ def apply_activation(x: torch.Tensor, activation: str) -> torch.Tensor:
         return F.relu(x)
     if activation in {"silu", "swish"}:
         return F.silu(x)
+    if activation == "gelu":
+        return F.gelu(x)
     if activation == "gaussian":
         return torch.exp(-(x.square()))
     return torch.tanh(x)
@@ -259,6 +264,31 @@ def write_result_json(output_path: Path, payload: dict[str, object]) -> None:
     output_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
 
+def build_result_payload(
+    *,
+    train_accuracy: float | None,
+    test_accuracy: float | None,
+    reg10_strength: float,
+    split_indices_output_path: Path | None,
+    metrics_history: list[dict[str, object]],
+    final_metrics: dict[str, object] | None,
+    config: dict[str, Any],
+    config_path: Path,
+) -> dict[str, object]:
+    return {
+        "train_accuracy": train_accuracy,
+        "test_accuracy": test_accuracy,
+        "train_error": (1.0 - train_accuracy) if train_accuracy is not None else None,
+        "test_error": (1.0 - test_accuracy) if test_accuracy is not None else None,
+        "reg10_strength": reg10_strength,
+        "split_indices_path": str(split_indices_output_path) if split_indices_output_path is not None else None,
+        "metrics_history": metrics_history,
+        "final_metrics": final_metrics,
+        "config_path": str(config_path.resolve()),
+        "config": config,
+    }
+
+
 def build_model_checkpoint(
     model: FFNN,
     train_accuracy: float,
@@ -309,8 +339,28 @@ def write_split_indices(
     write_result_json(output_path, payload)
 
 
-def main() -> None:
-    config = load_config(CONFIG_PATH)
+def parse_seed_values(raw_seed: Any) -> list[int]:
+    if isinstance(raw_seed, int):
+        return [raw_seed]
+    if isinstance(raw_seed, str):
+        parts = [part.strip() for part in raw_seed.split(",") if part.strip()]
+        if not parts:
+            raise ValueError("seed must not be empty")
+        return [int(part) for part in parts]
+    if isinstance(raw_seed, list):
+        if not raw_seed:
+            raise ValueError("seed list must not be empty")
+        return [int(item) for item in raw_seed]
+    raise ValueError("seed must be an int, a comma-separated string, or a list of ints")
+
+
+def append_seed_suffix(output_path: Path | None, seed: int, multi_seed: bool) -> Path | None:
+    if output_path is None or not multi_seed:
+        return output_path
+    return output_path.with_name(f"{output_path.stem}_seed{seed}{output_path.suffix}")
+
+
+def run_training(config: dict[str, Any], config_path: Path) -> dict[str, object]:
     seed_everything(int(config["seed"]))
     device = resolve_device(str(config["device"]))
     metric_config = MetricConfig.from_dict(config)
@@ -477,16 +527,16 @@ def main() -> None:
                 if output_path is not None:
                     current_train_acc = train_acc if train_acc is not None else maybe_train_acc
                     current_test_acc = test_acc if test_acc is not None else maybe_test_acc
-                    interim_result = {
-                        "train_accuracy": current_train_acc,
-                        "test_accuracy": current_test_acc,
-                        "train_error": (1.0 - current_train_acc) if current_train_acc is not None else None,
-                        "test_error": (1.0 - current_test_acc) if current_test_acc is not None else None,
-                        "reg10_strength": reg10_strength,
-                        "split_indices_path": str(split_indices_output_path) if split_indices_output_path is not None else None,
-                        "metrics_history": metrics_history,
-                        "final_metrics": final_metrics,
-                    }
+                    interim_result = build_result_payload(
+                        train_accuracy=current_train_acc,
+                        test_accuracy=current_test_acc,
+                        reg10_strength=reg10_strength,
+                        split_indices_output_path=split_indices_output_path,
+                        metrics_history=metrics_history,
+                        final_metrics=final_metrics,
+                        config=config,
+                        config_path=config_path,
+                    )
                     write_result_json(output_path, interim_result)
 
     if train_acc is None or test_acc is None:
@@ -499,16 +549,16 @@ def main() -> None:
         else 0.0
     )
 
-    result = {
-        "train_accuracy": train_acc,
-        "test_accuracy": test_acc,
-        "train_error": 1.0 - train_acc,
-        "test_error": 1.0 - test_acc,
-        "reg10_strength": final_reg10_strength,
-        "split_indices_path": str(split_indices_output_path) if split_indices_output_path is not None else None,
-        "metrics_history": metrics_history,
-        "final_metrics": final_metrics,
-    }
+    result = build_result_payload(
+        train_accuracy=train_acc,
+        test_accuracy=test_acc,
+        reg10_strength=final_reg10_strength,
+        split_indices_output_path=split_indices_output_path,
+        metrics_history=metrics_history,
+        final_metrics=final_metrics,
+        config=config,
+        config_path=config_path,
+    )
 
     if output_path is not None:
         write_result_json(output_path, result)
@@ -525,7 +575,31 @@ def main() -> None:
             model_output_path,
         )
 
-    print(json.dumps(result))
+    return result
+
+
+def main() -> None:
+    config_path = CONFIG_PATH
+    base_config = load_config(config_path)
+    seed_values = parse_seed_values(base_config["seed"])
+    multi_seed = len(seed_values) > 1
+    results: list[dict[str, object]] = []
+
+    for seed in seed_values:
+        config = dict(base_config)
+        config["seed"] = int(seed)
+        output_json = str(config["output_json"]).strip()
+        output_path = Path(output_json) if output_json else None
+        resolved_output_path = append_seed_suffix(output_path, int(seed), multi_seed)
+        if resolved_output_path is not None:
+            config["output_json"] = str(resolved_output_path)
+
+        result = run_training(config, config_path)
+        results.append(result)
+        print(json.dumps({"seed": int(seed), **result}))
+
+    if multi_seed:
+        print(json.dumps({"runs": results}))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,207 @@
+dataset: svhn
+data_root: data
+output_json: ""
+seed: 0
+
+epochs: 200
+n_eval: 5
+batch_size: 128
+lr: 0.001
+min_lr: 0.0
+weight_decay: 1.0e-4
+optimizer: adamw
+momentum: 0.9
+scheduler: none
+
+hidden_dim: 1024
+depth: 6
+activation: relu
+
+reg10: false
+reg10_weight: 50.0
+reg10_tau: 1.0
+reg10_eps: 1.0e-8
+reg10_layers: all
+reg10_ramp_start_epoch: 25
+reg10_ramp_epochs: 50
+
+num_workers: 8
+device: cuda
+no_amp: false
+amp_dtype: bfloat16
+
+metrics: false
+n_metric: 5
+metric_subset_size: 2000
+metric_batch_size: 256
+metric_num_workers: 4
+metric_use_train_subset: true
+metric_autocast_dtype: bfloat16
+metric_empirical_loss: false
+metric_parameter_norm: false
+metric_spectral_complexity: false
+metric_spectral_power_iters: 20
+metric_margin_eps: 1.0e-6
+metric_pacbayes: false
+metric_pacbayes_sigma_post: 0.01
+metric_pacbayes_sigma_prior: 0.1
+metric_pacbayes_mc_samples: 8
+metric_pacbayes_delta: 0.05
+metric_compression: false
+metric_compression_prune_fraction: 0.2
+metric_compression_quant_bits: 8
+metric_compression_overhead_bits_per_tensor: 128
+metric_compression_delta: 0.05
+metric_compression_loss_delta: false
+metric_path_norm: false
+metric_sharpness: false
+metric_sharpness_subset_size: 512
+metric_sharpness_batch_size: 128
+metric_sharpness_rho: 0.05
+metric_sharpness_eta: 0.01
+metric_sharpness_hessian_top_eig: false
+metric_sharpness_power_iters: 20
+metric_sharpness_compare_sam: false
+
+theory_predictions:
+  results_json: results/theory_predictions.json
+  plots_dir: results/plots
+  analysis_train_per_class: 200
+  analysis_test_per_class: 200
+  analysis_seed: 123
+  analysis_batch_size: 512
+  k_nn: 5
+  full_hessian_every: 20
+  routing_every: 10
+  epoch20_checkpoint: 20
+  hutchinson_samples: 10
+  margin_thresholds: [0.0, 0.1, 0.5, 1.0, 2.0, 5.0]
+  alignment_profile_thresholds:
+    - 0.0
+    - 0.20408163265306123
+    - 0.40816326530612246
+    - 0.6122448979591837
+    - 0.8163265306122449
+    - 1.0204081632653061
+    - 1.2244897959183674
+    - 1.4285714285714286
+    - 1.6326530612244898
+    - 1.836734693877551
+    - 2.0408163265306123
+    - 2.2448979591836737
+    - 2.4489795918367347
+    - 2.6530612244897958
+    - 2.857142857142857
+    - 3.0612244897959187
+    - 3.2653061224489797
+    - 3.4693877551020407
+    - 3.673469387755102
+    - 3.877551020408163
+    - 4.081632653061225
+    - 4.285714285714286
+    - 4.4897959183673475
+    - 4.6938775510204085
+    - 4.8979591836734695
+    - 5.1020408163265305
+    - 5.3061224489795915
+    - 5.510204081632653
+    - 5.714285714285714
+    - 5.918367346938775
+    - 6.122448979591837
+    - 6.326530612244898
+    - 6.530612244897959
+    - 6.73469387755102
+    - 6.938775510204081
+    - 7.142857142857143
+    - 7.346938775510204
+    - 7.551020408163265
+    - 7.755102040816326
+    - 7.959183673469388
+    - 8.16326530612245
+    - 8.36734693877551
+    - 8.571428571428571
+    - 8.775510204081632
+    - 8.979591836734695
+    - 9.183673469387756
+    - 9.387755102040817
+    - 9.591836734693878
+    - 9.795918367346939
+    - 10.0
+  flip_k_values: [50, 100, 200, 500]
+  witness_t_grid:
+    - 0.1
+    - 0.1151395399326447
+    - 0.13257113655901093
+    - 0.15264179671752334
+    - 0.1757510624854792
+    - 0.20235896477251566
+    - 0.2329951810515372
+    - 0.2682695795279726
+    - 0.3088843596477481
+    - 0.35564803062231287
+    - 0.4094915062380423
+    - 0.47148663634573945
+    - 0.5428675439323859
+    - 0.6250551925273969
+    - 0.7196856730011519
+    - 0.8286427728546842
+    - 0.9540954763499939
+    - 1.0985411419875584
+    - 1.264855216855296
+    - 1.4563484775012439
+    - 1.6768329368110082
+    - 1.9306977288832496
+    - 2.2229964825261956
+    - 2.559547922699536
+    - 2.94705170255181
+    - 3.3932217718953294
+    - 3.906939937054617
+    - 4.498432668969444
+    - 5.17947467923121
+    - 5.963623316594643
+    - 6.8664884500430015
+    - 7.9060432109077015
+    - 9.102981779915218
+    - 10.481131341546853
+    - 12.067926406393289
+    - 13.894954943731374
+    - 15.998587196060572
+    - 18.420699693267142
+    - 21.209508879201902
+    - 24.420530945486497
+    - 28.117686979742307
+    - 32.374575428176435
+    - 37.27593720314938
+    - 42.91934260128776
+    - 49.41713361323833
+    - 56.89866029018293
+    - 65.5128556859551
+    - 75.43120063354607
+    - 86.8511373751352
+    - 100.0
+  base_config:
+    dataset: svhn
+    data_root: data
+    seed: 0
+    epochs: 200
+    n_eval: 5
+    batch_size: 128
+    lr: 0.01
+    min_lr: 0.0
+    weight_decay: 1.0e-4
+    optimizer: sgd
+    momentum: 0.9
+    scheduler: none
+    hidden_dim: 1024
+    depth: 6
+    activation: relu
+    reg10_weight: 50.0
+    reg10_tau: 0.005
+    reg10_eps: 1.0e-8
+    reg10_layers: all
+    reg10_ramp_start_epoch: 15
+    reg10_ramp_epochs: 40
+    num_workers: 8
+    device: cuda
+    no_amp: false
+    amp_dtype: bfloat16

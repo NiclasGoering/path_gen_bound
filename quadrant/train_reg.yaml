@@ -1,0 +1,117 @@
+dataset: svhn
+data_root: data
+output_json: quadrant/results/results_bound/1603relufalse.json
+# Single seed: `42`
+# Multiple seeds: `0,1,2` -> writes `..._seed0.json`, `..._seed1.json`, `..._seed2.json`
+seed: 0
+
+epochs: 200
+n_eval: 5
+batch_size: 1024
+lr: 0.0001
+min_lr: 0.0
+weight_decay: 0.00001
+optimizer: adamw
+momentum: 0.9
+scheduler: cosine
+
+hidden_dim: 1024
+# Width sweep. You can set either `hidden_dim: 1024` for one run or
+# `hidden_dims: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 50, 100, 1024]`
+# to train one model per width.
+hidden_dims: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 50, 100,150,200,500, 1024]
+depth: 6
+activation: relu
+
+# Gate / quadrant analysis
+quadrant_knn_k: 15
+quadrant_knn_test_chunk_size: 1024
+quadrant_knn_train_block_size: 8192
+quadrant_distance_max_pairs: 20000
+
+reg10: false
+reg10_weight: 150.0
+reg10_tau: 0.005
+reg10_eps: 1.0e-8
+reg10_layers: all
+# Keep Reg10 off through this epoch, then begin the ramp.
+reg10_ramp_start_epoch: 100
+reg10_ramp_epochs: 1000
+
+num_workers: 4
+device: cuda
+no_amp: false
+
+# Master switch for all complexity / generalization proxy metrics.
+metrics: false
+# Compute metrics every n_metric epochs and always at the final epoch.
+n_metric: 5
+# Fixed training subset size used for most metric passes.
+metric_subset_size: 4096
+# Batch size for fixed-subset metric evaluation.
+metric_batch_size: 1024
+# Worker count for the metric subset loaders.
+metric_num_workers: 0
+# If false, metrics run on the full training set instead of a fixed subset.
+metric_use_train_subset: true
+# Autocast dtype for forward-only metric passes on CUDA; bf16 is preferred on H100.
+metric_autocast_dtype: bf16
+
+# Cheap empirical loss proxy: mean CE on the fixed metric subset.
+metric_empirical_loss: true
+# Parameter norm proxies: l2 norm, l2 squared, and parameter count.
+metric_parameter_norm: true
+
+# Spectral-margin complexity using ordered dense weight matrices only.
+metric_spectral_complexity: true
+# Power iterations for each layer spectral norm estimate.
+metric_spectral_power_iters: 8
+# Denominator clamp for margin-normalized spectral complexity.
+metric_margin_eps: 1.0e-6
+
+# PAC-Bayes Gaussian posterior proxies around current weights.
+metric_pacbayes: true
+# Posterior standard deviation for weight perturbations.
+metric_pacbayes_sigma_post: 1.0e-3
+# Zero-mean isotropic Gaussian prior standard deviation.
+metric_pacbayes_sigma_prior: 1.0
+# Monte Carlo samples used for noisy_train_ce.
+metric_pacbayes_mc_samples: 2
+# Confidence parameter used in the CE-based PAC-Bayes proxy term.
+# This is a heuristic proxy, not a formal bounded-loss PAC-Bayes bound.
+metric_pacbayes_delta: 0.05
+
+# Compression proxy via global magnitude pruning plus fixed-bit quantization.
+metric_compression: true
+# Fraction of parameters pruned globally by magnitude.
+metric_compression_prune_fraction: 0.9
+# Symmetric per-tensor quantization bit width.
+metric_compression_quant_bits: 8
+# Fixed metadata overhead added per tensor in the bit budget.
+metric_compression_overhead_bits_per_tensor: 64
+# Confidence parameter used in the Occam-style compression proxy.
+metric_compression_delta: 0.05
+# If true, also evaluate CE degradation after prune+quantize.
+metric_compression_loss_delta: false
+
+# Exact ReLU path norm from dynamic programming over squared weights.
+metric_path_norm: true
+
+# ASAM-style normalized sharpness on a smaller fixed subset.
+# This adaptive sharpness is the default because naive raw sharpness is not
+# scale-invariant for ReLU networks.
+metric_sharpness: true
+# Number of training examples used for sharpness metrics.
+metric_sharpness_subset_size: 1024
+# Batch size for the sharpness subset loader.
+metric_sharpness_batch_size: 1024
+# Perturbation radius for normalized sharpness.
+metric_sharpness_rho: 0.05
+# Small additive stabilizer in the ASAM scaling tensor.
+metric_sharpness_eta: 1.0e-12
+# Optional top Hessian eigenvalue estimate on the sharpness subset.
+metric_sharpness_hessian_top_eig: false
+# Power iterations for Hessian top-eigenvalue estimation.
+metric_sharpness_power_iters: 8
+# Optional SAM-style unnormalized sharpness comparison metric.
+metric_sharpness_compare_sam: false

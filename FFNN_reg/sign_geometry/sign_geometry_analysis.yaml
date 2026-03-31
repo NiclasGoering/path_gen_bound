@@ -1,0 +1,51 @@
+model_family: ffnn
+
+checkpoints:
+  - name: gelu_interv
+    path: /home/goring/path_gen_bound/FFNN_reg/results/results_interv_gelu
+    alpha: null
+
+outdir: /home/goring/path_gen_bound/FFNN_reg/results/sign_geometry_analysis
+dataset: null
+data_root: /home/goring/path_gen_bound/data
+
+batch_size: 1024
+num_workers: 4
+device: cuda
+seed: 42
+
+eval_split: test
+train_subset: null
+test_subset: null
+stratified_subsets: true
+
+gate_flip:
+  enabled: true
+  flip_probs: [0.0, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0]
+  flip_layers: all
+  trials: 5
+
+projected_magnitude:
+  enabled: true
+  replace_probs: [0.0, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0]
+  layers: all
+  scope: both
+  trials: 5
+  calibration_split: train
+  calibration_subset: null
+  eval_split: test
+  eval_subset: null
+
+transplant:
+  enabled: true
+  scope: both
+  layers: all
+  pairing: [same_class, different_class]
+  direction:
+    - sign_from_recipient_mag_from_donor
+    - sign_from_donor_mag_from_recipient
+  eval_split: test
+  eval_subset: 4096
+  trials: 3
+  max_pairs: 2048
+  seed: 123

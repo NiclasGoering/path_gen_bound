@@ -1,9 +1,11 @@
 dataset: svhn
 data_root: data
-output_json: FFNN_reg/results/results_gaussian/1103_train_reg_results_model2.json
-seed: 42
+output_json: FFNN_reg/results/results_bound/1603_gelu.json
+# Single seed: `42`
+# Multiple seeds: `0,1,2` -> writes `..._seed0.json`, `..._seed1.json`, `..._seed2.json`
+seed: 0
 
-epochs: 200
+epochs: 2000
 n_eval: 5
 batch_size: 1024
 lr: 0.0001
@@ -15,13 +17,13 @@ scheduler: cosine
 
 hidden_dim: 1024
 depth: 6
-activation: gaussian
+activation: gelu
 
-reg10: false
-reg10_weight: 75.0
+reg10: true
+reg10_weight: 150.0
 reg10_tau: 0.005
 reg10_eps: 1.0e-8
-reg10_layers: 5,6
+reg10_layers: all
 # Keep Reg10 off through this epoch, then begin the ramp.
 reg10_ramp_start_epoch: 100
 reg10_ramp_epochs: 1000

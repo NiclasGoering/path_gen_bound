@@ -5,7 +5,7 @@ from typing import Dict, List
 
 import torch
 import torch.nn as nn
-from torchvision.models.resnet import BasicBlock, ResNet
+from torchvision.models.resnet import BasicBlock, Bottleneck, ResNet
 
 
 @dataclass
@@ -25,6 +25,7 @@ class ResidualBlockGateArtifacts:
 @dataclass
 class ResNetGateArtifacts:
     logits: torch.Tensor
+    stem_preactivation: torch.Tensor
     stem_activation: torch.Tensor
     stem_sign: torch.Tensor
     stem_magnitude: torch.Tensor
@@ -36,9 +37,10 @@ def sign_minus(x: torch.Tensor) -> torch.Tensor:
 
 
 def extract_resnet_gates(model: ResNet, x: torch.Tensor) -> ResNetGateArtifacts:
-    """Extract sign-magnitude states for torchvision post-activation BasicBlock ResNets.
+    """Extract sign-magnitude states for torchvision post-activation ResNets.
 
-    Supported models are BasicBlock-based torchvision ResNets such as resnet18 and resnet34.
+    Supports BasicBlock models such as resnet18/resnet34 and Bottleneck models
+    such as resnet50.
     """
     if not isinstance(model, ResNet):
         raise TypeError("Expected a torchvision.models.resnet.ResNet instance")
@@ -51,17 +53,21 @@ def extract_resnet_gates(model: ResNet, x: torch.Tensor) -> ResNetGateArtifacts:
     block_outputs: Dict[str, torch.Tensor] = {}
     handles: List[torch.utils.hooks.RemovableHandle] = []
 
+    def stem_preactivation_hook(_module: nn.Module, _inputs: tuple[torch.Tensor, ...], output: torch.Tensor) -> None:
+        stem_cache["preactivation"] = output
+
     def stem_hook(_module: nn.Module, _inputs: tuple[torch.Tensor, ...], output: torch.Tensor) -> None:
         stem_cache["activation"] = output
 
+    handles.append(model.bn1.register_forward_hook(stem_preactivation_hook))
     handles.append(model.relu.register_forward_hook(stem_hook))
 
     for layer_name in ("layer1", "layer2", "layer3", "layer4"):
         layer = getattr(model, layer_name)
         for block_index, block in enumerate(layer):
-            if not isinstance(block, BasicBlock):
+            if not isinstance(block, (BasicBlock, Bottleneck)):
                 raise TypeError(
-                    "This extractor currently supports torchvision BasicBlock ResNets such as resnet18/resnet34"
+                    "This extractor currently supports torchvision BasicBlock/Bottleneck ResNets"
                 )
             block_name = f"{layer_name}.{block_index}"
             block_relu_outputs[block_name] = []
@@ -97,7 +103,8 @@ def extract_resnet_gates(model: ResNet, x: torch.Tensor) -> ResNetGateArtifacts:
                 return hook
 
             handles.append(block.register_forward_pre_hook(make_pre_hook(block_name)))
-            handles.append(block.bn2.register_forward_hook(make_bn2_hook(block_name)))
+            terminal_bn = block.bn2 if isinstance(block, BasicBlock) else block.bn3
+            handles.append(terminal_bn.register_forward_hook(make_bn2_hook(block_name)))
             if block.downsample is not None:
                 handles.append(block.downsample.register_forward_hook(make_identity_hook(block_name)))
             handles.append(block.relu.register_forward_hook(make_relu_hook(block_name)))
@@ -109,9 +116,10 @@ def extract_resnet_gates(model: ResNet, x: torch.Tensor) -> ResNetGateArtifacts:
         for handle in handles:
             handle.remove()
 
-    if "activation" not in stem_cache:
-        raise RuntimeError("Failed to capture the ResNet stem activation")
+    if "preactivation" not in stem_cache or "activation" not in stem_cache:
+        raise RuntimeError("Failed to capture the ResNet stem activation state")
 
+    stem_preactivation = stem_cache["preactivation"]
     stem = stem_cache["activation"]
     stem_sign = sign_minus(stem)
     stem_magnitude = stem.abs()
@@ -122,14 +130,15 @@ def extract_resnet_gates(model: ResNet, x: torch.Tensor) -> ResNetGateArtifacts:
         for block_index, block in enumerate(layer):
             block_name = f"{layer_name}.{block_index}"
             branch_outputs = block_relu_outputs[block_name]
-            if len(branch_outputs) != 2:
+            expected_relu_calls = 2 if isinstance(block, BasicBlock) else 3
+            if len(branch_outputs) != expected_relu_calls:
                 raise RuntimeError(
-                    f"Expected two ReLU calls for block '{block_name}', got {len(branch_outputs)}"
+                    f"Expected {expected_relu_calls} ReLU calls for block '{block_name}', got {len(branch_outputs)}"
                 )
 
             hidden_in = block_inputs[block_name]
             identity = hidden_in if block.downsample is None else block_identity[block_name]
-            branch_activation = branch_outputs[0]
+            branch_activation = branch_outputs[0] if isinstance(block, BasicBlock) else branch_outputs[1]
             residual_sum = block_bn2[block_name] + identity
             block_output = block_outputs[block_name]
 
@@ -149,6 +158,7 @@ def extract_resnet_gates(model: ResNet, x: torch.Tensor) -> ResNetGateArtifacts:
             )
     return ResNetGateArtifacts(
         logits=logits,
+        stem_preactivation=stem_preactivation,
         stem_activation=stem,
         stem_sign=stem_sign,
         stem_magnitude=stem_magnitude,

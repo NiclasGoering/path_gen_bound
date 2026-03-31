@@ -1,7 +1,47 @@
+# Code-only repo: ignore generated data, weights, figures, tables, and caches.
+
+# Generic artifacts
 *.json
-data/
 *.csv
+*.tsv
 *.pt
+*.pth
+*.npz
+*.npy
+*.pdf
+*.svg
 *.png
+*.jpg
+*.jpeg
+*.tex
+*.tar
+*.gz
+*.zip
+
+# Python cache / local env
 __pycache__/
 *.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Raw data and checkpoints
+data/
+bound/data/
+checkpoints/
+
+# Common generated output directories
+results/
+results_*/
+*_out/
+**/results/
+**/outputs/
+**/checkpoints/
+**/topology_results/
+**/dd_results/
+**/dd_results_multiseed/
+**/dd_figures/
+**/embeddings/
+**/cache/

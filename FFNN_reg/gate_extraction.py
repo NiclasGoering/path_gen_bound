@@ -8,7 +8,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 
-SUPPORTED_ACTIVATIONS = {"relu", "silu", "swish", "gelu", "tanh"}
+SUPPORTED_ACTIVATIONS = {"relu", "silu", "swish", "gelu", "tanh", "gaussian"}
 
 
 @dataclass
@@ -72,6 +72,8 @@ def apply_activation(x: torch.Tensor, activation: str) -> torch.Tensor:
         return F.silu(x)
     if name == "gelu":
         return F.gelu(x)
+    if name == "gaussian":
+        return torch.exp(-(x.square()))
     return torch.tanh(x)
 
 

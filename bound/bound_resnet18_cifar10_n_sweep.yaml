@@ -1,0 +1,65 @@
+experiment_type: fold
+output_json: bound/results/resnet18_cifar10_n_sweep/fold_certificate.json
+
+families: [resnet18]
+datasets: [cifar10]
+subset_sizes: [1000, 5000, 10000, 20000, 30000, 40000, 50000]
+seeds: [0, 1, 2]
+activations: [relu]
+
+J: 5
+K_set: [1, 3, 5, 7, 11, 15, 21]
+delta: 0.025
+delta_prime: 0.025
+fold_seed: 42
+
+batch_size: 128
+eval_batch_size: 256
+max_epochs: 200
+lr: 0.001
+min_lr: 0.0
+weight_decay: 0.0001
+optimizer: adamw
+momentum: 0.9
+scheduler: cosine
+warmup_epochs: 5
+label_smoothing: 0.0
+no_amp: false
+tanh_lr_scale: 0.3
+
+knn_test_chunk_size: 512
+knn_train_block_size: 8192
+
+gpu_ids: [1, 2, 3]
+num_workers: 4
+poll_interval_seconds: 10
+python_executable: python
+
+ffnn_hidden_dim: 1024
+ffnn_depth: 6
+resnet_pool_size: 1
+vit_patch_size: 4
+vit_embed_dim: 384
+vit_depth: 6
+vit_num_heads: 6
+vit_mlp_ratio: 4.0
+vit_dropout: 0.0
+vit_token_indices: [-1]
+
+max_dataset_sizes:
+  cifar10: 50000
+
+profile_overrides:
+  resnet18:
+    cifar10:
+      max_epochs: 200
+      lr: 0.1
+      min_lr: 0.001
+      optimizer: sgd
+      momentum: 0.9
+      weight_decay: 0.0005
+      scheduler: cosine
+      warmup_epochs: 5
+      batch_size: 128
+      eval_batch_size: 256
+      label_smoothing: 0.0
