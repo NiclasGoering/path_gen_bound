@@ -3,3 +3,5 @@ data/
 *.csv
 *.pt
 *.png
+__pycache__/
+*.pyc

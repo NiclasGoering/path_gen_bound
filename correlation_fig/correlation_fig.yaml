@@ -1,0 +1,71 @@
+output_json: correlation_fig/results/correlation_results.json
+python_executable: python
+
+families:
+  - ffnn
+  - resnet18
+  - vit
+
+datasets:
+  - mnist
+  - cifar10
+  - cifar100
+
+subset_sizes:
+  - 1000
+  - 5000
+  - 10000
+  - 25000
+  - 50000
+
+seeds:
+  - 0
+  - 1
+  - 2
+
+activations:
+  - relu
+  - silu
+  - gelu
+  - tanh
+
+gpu_ids:
+  - 0
+  - 1
+  - 2
+  - 3
+
+batch_size: 256
+eval_batch_size: 512
+max_epochs: 200
+lr: 0.0003
+tanh_lr_scale: 0.2
+weight_decay: 0.0001
+num_workers: 4
+no_amp: false
+
+knn_k: 15
+knn_test_chunk_size: 1024
+knn_train_block_size: 8192
+use_fp16_distance: true
+last_layer_spans:
+  - 1
+  - 2
+  - 3
+
+ffnn_hidden_dim: 1024
+ffnn_depth: 6
+
+resnet_pool_size: 2
+
+vit_patch_size: 4
+vit_embed_dim: 256
+vit_depth: 6
+vit_num_heads: 8
+vit_mlp_ratio: 4.0
+vit_dropout: 0.0
+vit_token_indices:
+  - 0
+
+poll_interval_seconds: 5.0
+cleanup_temp: false
