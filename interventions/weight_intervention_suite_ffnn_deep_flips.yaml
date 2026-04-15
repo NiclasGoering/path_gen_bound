@@ -1,0 +1,35 @@
+outdir: /home/goring/path_gen_bound/interventions/results/weight_intervention_suite_ffnn_deep_flips
+
+seed: 42
+devices: [0, 1, 2, 3]
+autocast_dtype: bf16
+use_tf32: true
+resnet_channels_last: true
+stratified_subsets: true
+
+epsilon_relative_values: [0.0, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5]
+flip_fraction_values: [0.001, 0.002, 0.005, 0.01, 0.02, 0.03, 0.05, 0.08, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
+
+random_trials: 4
+magnitude_trials: 4
+candidate_pool_size: 32768
+projection_constraint_count: 8192
+projection_passes: 4
+flip_margin_eps: 1.0e-4
+
+families:
+  - family: ffnn
+    batch_size: 8192
+    num_workers: 4
+    train_subset: null
+    test_subset: null
+    candidate_subset: 16384
+    checkpoints:
+      - name: relu_interv
+        path: /home/goring/path_gen_bound/FFNN_reg/results/results_interv_relu/1603_relu_seed0.pt
+      - name: gelu_interv
+        path: /home/goring/path_gen_bound/FFNN_reg/results/results_interv_gelu/1603_gelu_seed0.pt
+      - name: silu_interv
+        path: /home/goring/path_gen_bound/FFNN_reg/results/results_interv_silu/1603_silu_seed0.pt
+      - name: tanh_interv
+        path: /home/goring/path_gen_bound/FFNN_reg/results/results_interv_tanh/1603_tanh_seed0.pt

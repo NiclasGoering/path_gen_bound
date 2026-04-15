@@ -3,17 +3,19 @@ from __future__ import annotations
 import json
 import random
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, List, Sequence
 
 import numpy as np
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 import yaml
 from torch.optim import AdamW, SGD
 from torch.optim.lr_scheduler import CosineAnnealingLR
 from torch.utils.data import DataLoader
 from torchvision import datasets, transforms
 from torchvision.models import ResNet18_Weights, ResNet34_Weights, ResNet50_Weights, resnet18, resnet34, resnet50
+from torchvision.models.resnet import ResNet
 
 
 CONFIG_PATH = Path(__file__).with_name("train_resnet.yaml")
@@ -170,6 +172,101 @@ def build_resnet(config: dict[str, Any], input_channels: int, num_classes: int) 
     return model
 
 
+def count_resnet_hidden_layers(model: ResNet) -> int:
+    return sum(len(getattr(model, layer_name)) for layer_name in ("layer1", "layer2", "layer3", "layer4"))
+
+
+def parse_reg10_layers(spec: str, depth: int) -> List[int]:
+    spec = spec.strip().lower()
+    if spec == "all":
+        return list(range(depth))
+    if spec == "last":
+        return [depth - 1]
+    layers: List[int] = []
+    for token in spec.split(","):
+        token = token.strip()
+        if not token:
+            continue
+        idx = int(token) - 1
+        if idx < 0 or idx >= depth:
+            raise ValueError(f"Invalid reg10 layer id '{token}' for depth={depth}")
+        layers.append(idx)
+    if not layers:
+        raise ValueError("reg10-layers resolved to empty set")
+    return sorted(set(layers))
+
+
+def compute_reg10_cont_loss(
+    hidden_states_by_layer: Sequence[torch.Tensor],
+    labels: torch.Tensor,
+    layer_indices: Sequence[int],
+    eps: float,
+) -> torch.Tensor:
+    reps = torch.cat([hidden_states_by_layer[idx] for idx in layer_indices], dim=1)
+    reps = reps / (reps.norm(dim=1, keepdim=True) + eps)
+
+    total = reps.new_tensor(0.0)
+    pair_count = 0
+    for cls in torch.unique(labels):
+        indices = torch.where(labels == cls)[0]
+        n = int(indices.numel())
+        if n <= 1:
+            continue
+        cls_reps = reps[indices]
+        sim_sq = (cls_reps @ cls_reps.T).square()
+        total = total + (sim_sq.sum() - torch.diagonal(sim_sq).sum())
+        pair_count += n * (n - 1)
+    if pair_count == 0:
+        return reps.new_tensor(0.0)
+    return total / float(pair_count)
+
+
+def compute_reg10_strength(epoch: int, config: dict[str, Any], use_reg10: bool) -> float:
+    if not use_reg10:
+        return 0.0
+    start_epoch = int(config["reg10_ramp_start_epoch"])
+    ramp_epochs = int(config["reg10_ramp_epochs"])
+    if epoch <= start_epoch:
+        return 0.0
+    if ramp_epochs <= 0:
+        return float(config["reg10_weight"])
+    ramp_progress = float(epoch - start_epoch) / float(ramp_epochs)
+    ramp = min(1.0, max(0.0, ramp_progress))
+    return float(config["reg10_weight"]) * ramp
+
+
+def forward_resnet_with_hidden_states(model: nn.Module, x: torch.Tensor) -> tuple[torch.Tensor, List[torch.Tensor]]:
+    if not isinstance(model, ResNet):
+        raise TypeError("Expected a torchvision.models.resnet.ResNet instance")
+
+    hidden_state_count = count_resnet_hidden_layers(model)
+    hidden_states: List[torch.Tensor | None] = [None] * hidden_state_count
+    handles: List[torch.utils.hooks.RemovableHandle] = []
+
+    def make_block_hook(idx: int):
+        def hook(_module: nn.Module, _inputs: tuple[torch.Tensor, ...], output: torch.Tensor) -> None:
+            hidden_states[idx] = F.adaptive_avg_pool2d(output, output_size=1).flatten(1)
+
+        return hook
+
+    block_idx = 0
+    for layer_name in ("layer1", "layer2", "layer3", "layer4"):
+        for block in getattr(model, layer_name):
+            handles.append(block.register_forward_hook(make_block_hook(block_idx)))
+            block_idx += 1
+
+    try:
+        logits = model(x)
+    finally:
+        for handle in handles:
+            handle.remove()
+
+    if any(hidden_state is None for hidden_state in hidden_states):
+        raise RuntimeError("Failed to capture all ResNet hidden states")
+
+    return logits, [hidden_state for hidden_state in hidden_states if hidden_state is not None]
+
+
 @torch.no_grad()
 def evaluate(model: nn.Module, loader: DataLoader, device: torch.device) -> float:
     model.eval()
@@ -192,12 +289,16 @@ def maybe_evaluate(
     train_loader: DataLoader,
     test_loader: DataLoader,
     device: torch.device,
+    reg10_strength: float,
 ) -> tuple[float | None, float | None]:
     if epoch % n_eval != 0 and epoch != epochs:
         return None, None
     train_acc = evaluate(model, train_loader, device)
     test_acc = evaluate(model, test_loader, device)
-    print(f"epoch {epoch:03d} train_acc={train_acc:.4f} test_acc={test_acc:.4f}", flush=True)
+    print(
+        f"epoch {epoch:03d} train_acc={train_acc:.4f} test_acc={test_acc:.4f} reg10_strength={reg10_strength:.4f}",
+        flush=True,
+    )
     return train_acc, test_acc
 
 
@@ -243,10 +344,43 @@ def parse_seed_values(raw_seed: Any) -> list[int]:
     raise ValueError("seed must be an int, a comma-separated string, or a list of ints")
 
 
+def parse_activation_values(config: dict[str, Any]) -> list[str]:
+    raw_activations = config.get("activations")
+    if raw_activations is not None:
+        if isinstance(raw_activations, str):
+            parts = [part.strip().lower() for part in raw_activations.split(",") if part.strip()]
+            if not parts:
+                raise ValueError("activations must not be empty")
+            return parts
+        if isinstance(raw_activations, list):
+            if not raw_activations:
+                raise ValueError("activations list must not be empty")
+            return [str(item).strip().lower() for item in raw_activations]
+        raise ValueError("activations must be a list of strings or a comma-separated string")
+
+    raw_activation = config.get("activation", "relu")
+    if isinstance(raw_activation, list):
+        if not raw_activation:
+            raise ValueError("activation list must not be empty")
+        return [str(item).strip().lower() for item in raw_activation]
+    if isinstance(raw_activation, str):
+        parts = [part.strip().lower() for part in raw_activation.split(",") if part.strip()]
+        if not parts:
+            raise ValueError("activation must not be empty")
+        return parts
+    return [str(raw_activation).strip().lower()]
+
+
 def append_seed_suffix(output_path: Path | None, seed: int, multi_seed: bool) -> Path | None:
     if output_path is None or not multi_seed:
         return output_path
     return output_path.with_name(f"{output_path.stem}_seed{seed}{output_path.suffix}")
+
+
+def append_activation_suffix(output_path: Path | None, activation: str, multi_activation: bool) -> Path | None:
+    if output_path is None or not multi_activation:
+        return output_path
+    return output_path.with_name(f"{output_path.stem}_{activation}{output_path.suffix}")
 
 
 def build_model_checkpoint(
@@ -313,11 +447,18 @@ def run_training(config: dict[str, Any]) -> dict[str, object]:
 
     use_amp = (not bool(config["no_amp"])) and device.type == "cuda"
     scaler = torch.amp.GradScaler(device.type, enabled=use_amp)
+    use_reg10_cont = bool(config.get("reg10_cont", False))
+    reg10_layers = (
+        parse_reg10_layers(str(config["reg10_layers"]), count_resnet_hidden_layers(model))
+        if use_reg10_cont
+        else []
+    )
 
     epochs = int(config["epochs"])
     n_eval = int(config["n_eval"])
     train_acc = None
     test_acc = None
+    eval_history: list[dict[str, object]] = []
 
     output_json = str(config["output_json"]).strip()
     output_path = Path(output_json) if output_json else None
@@ -329,14 +470,25 @@ def run_training(config: dict[str, Any]) -> dict[str, object]:
 
     for epoch in range(1, epochs + 1):
         model.train()
+        reg10_strength = compute_reg10_strength(epoch, config, use_reg10_cont)
         for x, y in train_loader:
             x = x.to(device, non_blocking=True)
             y = y.to(device, non_blocking=True)
             optimizer.zero_grad(set_to_none=True)
 
             with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=use_amp):
-                logits = model(x)
-                loss = nn.functional.cross_entropy(logits, y)
+                if use_reg10_cont:
+                    logits, hidden_states = forward_resnet_with_hidden_states(model, x)
+                    reg10_cont_loss = compute_reg10_cont_loss(
+                        hidden_states_by_layer=hidden_states,
+                        labels=y,
+                        layer_indices=reg10_layers,
+                        eps=float(config["reg10_eps"]),
+                    )
+                else:
+                    logits = model(x)
+                    reg10_cont_loss = torch.zeros((), device=device)
+                loss = F.cross_entropy(logits, y) + reg10_strength * reg10_cont_loss
 
             scaler.scale(loss).backward()
             scaler.step(optimizer)
@@ -353,10 +505,21 @@ def run_training(config: dict[str, Any]) -> dict[str, object]:
             train_loader=train_eval_loader,
             test_loader=test_loader,
             device=device,
+            reg10_strength=reg10_strength,
         )
         if maybe_train_acc is not None:
             train_acc = maybe_train_acc
             test_acc = maybe_test_acc
+            eval_history.append(
+                {
+                    "epoch": epoch,
+                    "train_accuracy": train_acc,
+                    "test_accuracy": test_acc,
+                    "train_error": 1.0 - train_acc,
+                    "test_error": 1.0 - test_acc,
+                    "reg10_strength": reg10_strength,
+                }
+            )
 
             if output_path is not None:
                 interim_result = {
@@ -364,7 +527,9 @@ def run_training(config: dict[str, Any]) -> dict[str, object]:
                     "test_accuracy": test_acc,
                     "train_error": 1.0 - train_acc,
                     "test_error": 1.0 - test_acc,
+                    "reg10_strength": reg10_strength,
                     "split_indices_path": str(split_indices_output_path) if split_indices_output_path is not None else None,
+                    "eval_history": eval_history,
                 }
                 write_result_json(output_path, interim_result)
 
@@ -372,12 +537,16 @@ def run_training(config: dict[str, Any]) -> dict[str, object]:
         train_acc = evaluate(model, train_eval_loader, device)
         test_acc = evaluate(model, test_loader, device)
 
+    final_reg10_strength = compute_reg10_strength(epochs, config, use_reg10_cont) if use_reg10_cont else 0.0
+
     result = {
         "train_accuracy": train_acc,
         "test_accuracy": test_acc,
         "train_error": 1.0 - train_acc,
         "test_error": 1.0 - test_acc,
+        "reg10_strength": final_reg10_strength,
         "split_indices_path": str(split_indices_output_path) if split_indices_output_path is not None else None,
+        "eval_history": eval_history,
     }
 
     if output_path is not None:
@@ -401,25 +570,30 @@ def run_training(config: dict[str, Any]) -> dict[str, object]:
 def main() -> None:
     base_config = load_config(CONFIG_PATH)
     seed_values = parse_seed_values(base_config["seed"])
+    activation_values = parse_activation_values(base_config)
     multi_seed = len(seed_values) > 1
+    multi_activation = len(activation_values) > 1
     results: list[dict[str, object]] = []
 
     output_json = str(base_config["output_json"]).strip()
     output_path = Path(output_json) if output_json else None
 
-    for seed in seed_values:
-        config = dict(base_config)
-        config["seed"] = int(seed)
-        config["output_json"] = (
-            str(append_seed_suffix(output_path, int(seed), multi_seed))
-            if output_path is not None
-            else ""
-        )
-        result = run_training(config)
-        results.append(result)
-        print(json.dumps({"seed": int(seed), **result}))
+    for activation in activation_values:
+        for seed in seed_values:
+            config = dict(base_config)
+            config["seed"] = int(seed)
+            config["activation"] = activation
+            config.pop("activations", None)
 
-    if multi_seed:
+            resolved_output_path = append_activation_suffix(output_path, activation, multi_activation)
+            resolved_output_path = append_seed_suffix(resolved_output_path, int(seed), multi_seed)
+            config["output_json"] = str(resolved_output_path) if resolved_output_path is not None else ""
+
+            result = run_training(config)
+            results.append(result)
+            print(json.dumps({"activation": activation, "seed": int(seed), **result}))
+
+    if multi_seed or multi_activation:
         print(json.dumps({"runs": results}))
 
 

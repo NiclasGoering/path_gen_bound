@@ -1,0 +1,115 @@
+meta:
+  purpose: "Single manifest for the four intervention runs: FFNN/ResNet x constant/Gaussian magnitude replacement, with sign flips enabled for comparison."
+  repo_root: /home/goring/path_gen_bound
+  note: "This is a launcher manifest, not a direct input to the FFNN or ResNet runners. Launch each job with its runner_script + config_path."
+  device_note: "Each underlying runner YAML uses device: cuda:0. When launching on different physical GPUs, set CUDA_VISIBLE_DEVICES so each process sees exactly one GPU as local cuda:0."
+
+recommended_gpu_layout:
+  four_gpu_plan:
+    ffnn_constant: 0
+    ffnn_gaussian: 1
+    resnet_constant: 2
+    resnet_gaussian: 3
+  two_gpu_plan:
+    gpu0:
+      - ffnn_constant
+      - ffnn_gaussian
+    gpu1:
+      - resnet_constant
+      - resnet_gaussian
+
+shared_hyperparameters:
+  seed: 42
+  eval_split: test
+  stratified_subsets: true
+  gate_flip:
+    enabled: true
+    trials: 3
+    flip_layers: all
+    flip_probs: [0.0, 0.01, 0.02, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
+  projected_magnitude:
+    enabled: true
+    layers: all
+    scope: both
+    replace_probs: [0.0, 0.01, 0.02, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
+    calibration_split: train
+    calibration_subset: null
+    eval_split: test
+    eval_subset: null
+
+jobs:
+  ffnn_constant:
+    model_family: ffnn
+    magnitude_mode: global_mean
+    recommended_physical_gpu: 0
+    launch_env:
+      CUDA_VISIBLE_DEVICES: "0"
+    runner_script: /home/goring/path_gen_bound/FFNN_reg/sign_geometry/gate_flip_analysis.py
+    config_path: /home/goring/path_gen_bound/FFNN_reg/sign_geometry/gate_flip_projected_constant.yaml
+    output_dir: /home/goring/path_gen_bound/FFNN_reg/results/projected_magnitude_constant_only
+    batch_size: 1024
+    num_workers: 4
+    projected_trials: 5
+    checkpoints:
+      - /home/goring/path_gen_bound/FFNN_reg/results/results_interv_gelu
+      - /home/goring/path_gen_bound/FFNN_reg/results/results_interv_relu
+      - /home/goring/path_gen_bound/FFNN_reg/results/results_interv_silu
+      - /home/goring/path_gen_bound/FFNN_reg/results/results_interv_tanh
+    launch_command: "CUDA_VISIBLE_DEVICES=0 python /home/goring/path_gen_bound/FFNN_reg/sign_geometry/gate_flip_analysis.py /home/goring/path_gen_bound/FFNN_reg/sign_geometry/gate_flip_projected_constant.yaml"
+
+  ffnn_gaussian:
+    model_family: ffnn
+    magnitude_mode: gaussian
+    recommended_physical_gpu: 1
+    launch_env:
+      CUDA_VISIBLE_DEVICES: "1"
+    runner_script: /home/goring/path_gen_bound/FFNN_reg/sign_geometry/gate_flip_analysis.py
+    config_path: /home/goring/path_gen_bound/FFNN_reg/sign_geometry/gate_flip_projected_gaussian.yaml
+    output_dir: /home/goring/path_gen_bound/FFNN_reg/results/projected_magnitude_gaussian_only
+    batch_size: 1024
+    num_workers: 4
+    projected_trials: 5
+    checkpoints:
+      - /home/goring/path_gen_bound/FFNN_reg/results/results_interv_gelu
+      - /home/goring/path_gen_bound/FFNN_reg/results/results_interv_relu
+      - /home/goring/path_gen_bound/FFNN_reg/results/results_interv_silu
+      - /home/goring/path_gen_bound/FFNN_reg/results/results_interv_tanh
+    launch_command: "CUDA_VISIBLE_DEVICES=1 python /home/goring/path_gen_bound/FFNN_reg/sign_geometry/gate_flip_analysis.py /home/goring/path_gen_bound/FFNN_reg/sign_geometry/gate_flip_projected_gaussian.yaml"
+
+  resnet_constant:
+    model_family: resnet
+    magnitude_mode: global_mean
+    recommended_physical_gpu: 2
+    launch_env:
+      CUDA_VISIBLE_DEVICES: "2"
+    runner_script: /home/goring/path_gen_bound/Resnet/sign_geometry/gate_flip_analysis.py
+    config_path: /home/goring/path_gen_bound/Resnet/sign_geometry/gate_flip_projected_constant.yaml
+    output_dir: /home/goring/path_gen_bound/Resnet/results/projected_magnitude_constant_only
+    batch_size: 128
+    num_workers: 4
+    projected_trials: 3
+    checkpoints:
+      - /home/goring/path_gen_bound/Resnet/results_inter/gelu
+      - /home/goring/path_gen_bound/Resnet/results_inter/relu
+      - /home/goring/path_gen_bound/Resnet/results_inter/silu
+      - /home/goring/path_gen_bound/Resnet/results_inter/tanh
+    launch_command: "CUDA_VISIBLE_DEVICES=2 python /home/goring/path_gen_bound/Resnet/sign_geometry/gate_flip_analysis.py /home/goring/path_gen_bound/Resnet/sign_geometry/gate_flip_projected_constant.yaml"
+
+  resnet_gaussian:
+    model_family: resnet
+    magnitude_mode: gaussian
+    recommended_physical_gpu: 3
+    launch_env:
+      CUDA_VISIBLE_DEVICES: "3"
+    runner_script: /home/goring/path_gen_bound/Resnet/sign_geometry/gate_flip_analysis.py
+    config_path: /home/goring/path_gen_bound/Resnet/sign_geometry/gate_flip_projected_gaussian.yaml
+    output_dir: /home/goring/path_gen_bound/Resnet/results/projected_magnitude_gaussian_only
+    batch_size: 128
+    num_workers: 4
+    projected_trials: 3
+    checkpoints:
+      - /home/goring/path_gen_bound/Resnet/results_inter/gelu
+      - /home/goring/path_gen_bound/Resnet/results_inter/relu
+      - /home/goring/path_gen_bound/Resnet/results_inter/silu
+      - /home/goring/path_gen_bound/Resnet/results_inter/tanh
+    launch_command: "CUDA_VISIBLE_DEVICES=3 python /home/goring/path_gen_bound/Resnet/sign_geometry/gate_flip_analysis.py /home/goring/path_gen_bound/Resnet/sign_geometry/gate_flip_projected_gaussian.yaml"

@@ -1,0 +1,31 @@
+dataset: mnist
+data_root: ../../data
+out_dir: results/_smoke
+seed: 0
+device: cpu
+activations:
+  - relu
+depth: 2
+width: 64
+num_classes: 10
+epochs: 1
+batch_size: 64
+eval_batch_size: 128
+lr: 0.01
+min_lr: 0.0
+momentum: 0.9
+weight_decay: 1.0e-4
+num_workers: 0
+prefetch_factor: 2
+amp: false
+amp_dtype: fp32
+cudnn_benchmark: false
+train_subset: 256
+test_subset: 128
+record_every_step_until_epoch: 50
+record_every_n_steps_after: 10
+probe_samples_per_class: 5
+probe_update_every_epochs: 5
+checkpoint_epochs: [1]
+save_optimizer_state: false
+gate_knn_eval: false

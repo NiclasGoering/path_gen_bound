@@ -1,0 +1,56 @@
+dataset: svhn
+data_root: ../../data
+out_dir: results/svhn_loss_decomposition_3
+
+seed: 0
+device: cuda
+
+activations:
+  - relu
+  - silu
+  - gelu
+  - tanh
+
+depth: 6
+width: 1024
+num_classes: 10
+
+epochs: 200
+batch_size: 512
+eval_batch_size: 1024
+
+optimizer: sgd
+lr: 0.005
+min_lr: 0.0
+momentum: 0.9
+weight_decay: 1.0e-4
+
+num_workers: 8
+prefetch_factor: 4
+
+# H100-oriented defaults: BF16 autocast + TF32-enabled matmul path.
+amp: true
+amp_dtype: bf16
+cudnn_benchmark: true
+
+# Optional debugging knobs. Leave null for the full experiment.
+train_subset: null
+test_subset: null
+
+record_every_step_until_epoch: 50
+record_every_n_steps_after: 10
+
+probe_samples_per_class: 200
+probe_update_every_epochs: 5
+
+checkpoint_epochs: [1, 5, 10, 25, 50, 100, 200]
+save_optimizer_state: true
+
+# Reserved for later; the runner stores `null` for this field today.
+gate_knn_eval: false
+
+shapley_decomposition: true
+knn_info_decomposition: true
+knn_k: 15
+knn_info_every_epochs: 1
+knn_per_layer: true

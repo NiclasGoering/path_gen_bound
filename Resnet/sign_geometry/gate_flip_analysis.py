@@ -10,9 +10,13 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 import torch
+import torch.nn as nn
 import yaml
 from sklearn.model_selection import StratifiedShuffleSplit
 from torch.utils.data import DataLoader, Dataset, Subset
+from torchvision import datasets, transforms
+from torchvision.models import ResNet18_Weights, ResNet34_Weights, ResNet50_Weights, resnet18, resnet34, resnet50
+from torchvision.models.resnet import BasicBlock, Bottleneck, ResNet
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -24,10 +28,10 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from gate_extraction import ResNetGateArtifacts, extract_resnet_gates
-from train_resnet import build_datasets, build_resnet, resolve_device
 
 
 CONFIG_PATH = SCRIPT_DIR / "gate_flip_analysis.yaml"
+PROJECTED_MAGNITUDE_MODES = {"global_mean", "gaussian"}
 
 
 @dataclass
@@ -49,6 +53,7 @@ class GateFlipConfig:
 @dataclass
 class ProjectedMagnitudeConfig:
     enabled: bool
+    mode: str
     replace_probs: list[float]
     layers: str | list[str]
     scope: str
@@ -99,6 +104,107 @@ class SiteState:
     routing: torch.Tensor
     magnitude: torch.Tensor
     reconstruction_magnitude: torch.Tensor
+
+
+def resolve_device(device_arg: str) -> torch.device:
+    if device_arg == "cuda" and not torch.cuda.is_available():
+        return torch.device("cpu")
+    return torch.device(device_arg)
+
+
+def build_transforms(dataset: str) -> tuple[transforms.Compose, transforms.Compose, int]:
+    dataset_name = dataset.lower()
+    mean_std = {
+        "mnist": ((0.1307,), (0.3081,)),
+        "svhn": ((0.4377, 0.4438, 0.4728), (0.1980, 0.2010, 0.1970)),
+        "cifar10": ((0.4914, 0.4822, 0.4465), (0.2470, 0.2435, 0.2616)),
+    }
+    if dataset_name not in mean_std:
+        raise ValueError("Unsupported dataset. Expected one of: mnist, svhn, cifar10")
+
+    mean, std = mean_std[dataset_name]
+    train_ops: list[transforms.Transform] = []
+    test_ops: list[transforms.Transform] = []
+    if dataset_name == "mnist":
+        train_ops.extend([transforms.Resize(32), transforms.RandomCrop(32, padding=4)])
+        test_ops.append(transforms.Resize(32))
+    else:
+        train_ops.extend([transforms.RandomCrop(32, padding=4), transforms.RandomHorizontalFlip()])
+    train_ops.extend([transforms.ToTensor(), transforms.Normalize(mean, std)])
+    test_ops.extend([transforms.ToTensor(), transforms.Normalize(mean, std)])
+    input_channels = 1 if dataset_name == "mnist" else 3
+    return transforms.Compose(train_ops), transforms.Compose(test_ops), input_channels
+
+
+def build_datasets(config: dict[str, Any]) -> tuple[Dataset, Dataset, int]:
+    dataset_name = str(config["dataset"]).lower()
+    train_tf, test_tf, input_channels = build_transforms(dataset_name)
+    root = str(config["data_root"])
+    if dataset_name == "mnist":
+        train_ds = datasets.MNIST(root=root, train=True, transform=train_tf, download=True)
+        test_ds = datasets.MNIST(root=root, train=False, transform=test_tf, download=True)
+    elif dataset_name == "svhn":
+        train_ds = datasets.SVHN(root=root, split="train", transform=train_tf, download=True)
+        test_ds = datasets.SVHN(root=root, split="test", transform=test_tf, download=True)
+    else:
+        train_ds = datasets.CIFAR10(root=root, train=True, transform=train_tf, download=True)
+        test_ds = datasets.CIFAR10(root=root, train=False, transform=test_tf, download=True)
+    return train_ds, test_ds, input_channels
+
+
+def build_activation(name: str) -> nn.Module:
+    activation_name = name.lower()
+    if activation_name == "relu":
+        return nn.ReLU(inplace=True)
+    if activation_name == "gelu":
+        return nn.GELU()
+    if activation_name == "silu":
+        return nn.SiLU(inplace=True)
+    if activation_name == "tanh":
+        return nn.Tanh()
+    raise ValueError("Unsupported activation. Expected one of: relu, gelu, silu, tanh")
+
+
+def build_resnet(config: dict[str, Any], input_channels: int, num_classes: int) -> nn.Module:
+    arch = str(config.get("architecture", "resnet18")).lower()
+    pretrained = bool(config.get("pretrained", False))
+    activation_name = str(config.get("activation", "relu")).lower()
+
+    if arch == "resnet18":
+        weights = ResNet18_Weights.DEFAULT if pretrained else None
+        model = resnet18(weights=weights, num_classes=num_classes)
+    elif arch == "resnet34":
+        weights = ResNet34_Weights.DEFAULT if pretrained else None
+        model = resnet34(weights=weights, num_classes=num_classes)
+    elif arch == "resnet50":
+        weights = ResNet50_Weights.DEFAULT if pretrained else None
+        model = resnet50(weights=weights, num_classes=num_classes)
+    else:
+        raise ValueError("Unsupported architecture. Expected one of: resnet18, resnet34, resnet50")
+
+    model.conv1 = nn.Conv2d(
+        input_channels,
+        64,
+        kernel_size=3,
+        stride=1,
+        padding=1,
+        bias=False,
+    )
+    model.maxpool = nn.Identity()
+    model.fc = nn.Linear(model.fc.in_features, num_classes)
+    model.relu = build_activation(activation_name)
+
+    for layer_name in ("layer1", "layer2", "layer3", "layer4"):
+        layer = getattr(model, layer_name)
+        for block in layer:
+            block.relu = build_activation(activation_name)
+
+    if pretrained:
+        nn.init.normal_(model.conv1.weight, mean=0.0, std=0.02)
+        nn.init.normal_(model.fc.weight, mean=0.0, std=0.01)
+        nn.init.zeros_(model.fc.bias)
+
+    return model
 
 
 def log(message: str) -> None:
@@ -216,6 +322,11 @@ def load_config(path: Path) -> AnalysisConfig:
         raise ValueError("projected_magnitude.scope must be one of: single_layer, all_layers, both")
     if transplant_scope not in {"single_layer", "all_layers", "both"}:
         raise ValueError("transplant.scope must be one of: single_layer, all_layers, both")
+    projected_mode = str(projected_raw.get("mode", "global_mean")).strip().lower()
+    if projected_mode not in PROJECTED_MAGNITUDE_MODES:
+        raise ValueError(
+            "projected_magnitude.mode must be one of: " + ", ".join(sorted(PROJECTED_MAGNITUDE_MODES))
+        )
 
     return AnalysisConfig(
         model_family=model_family,
@@ -239,6 +350,7 @@ def load_config(path: Path) -> AnalysisConfig:
         ),
         projected_magnitude=ProjectedMagnitudeConfig(
             enabled=bool(projected_raw.get("enabled", False)),
+            mode=projected_mode,
             replace_probs=[float(value) for value in projected_raw.get("replace_probs", [0.0, 0.01, 0.02, 0.05, 0.1, 0.2])],
             layers=projected_raw.get("layers", "all"),
             scope=projected_scope,
@@ -385,7 +497,7 @@ def resolve_model_activation_name(model: torch.nn.Module) -> str:
 def extract_site_states(artifacts: ResNetGateArtifacts, activation_name: str) -> dict[str, SiteState]:
     if activation_name == "relu":
         stem_routing = (artifacts.stem_preactivation > 0).to(dtype=artifacts.stem_activation.dtype)
-        stem_reconstruction_magnitude = artifacts.stem_preactivation.abs()
+        stem_reconstruction_magnitude = artifacts.stem_magnitude
     else:
         stem_routing = artifacts.stem_sign.to(dtype=artifacts.stem_activation.dtype)
         stem_reconstruction_magnitude = artifacts.stem_magnitude
@@ -399,9 +511,19 @@ def extract_site_states(artifacts: ResNetGateArtifacts, activation_name: str) ->
         )
     }
     for block in artifacts.blocks:
+        states[f"{block.block_name}.branch"] = SiteState(
+            activation=block.branch_activation,
+            routing=(
+                (block.branch_preactivation > 0).to(dtype=block.branch_activation.dtype)
+                if activation_name == "relu"
+                else block.branch_sign.to(dtype=block.branch_activation.dtype)
+            ),
+            magnitude=block.branch_magnitude,
+            reconstruction_magnitude=block.branch_magnitude,
+        )
         if activation_name == "relu":
             output_routing = (block.residual_sum > 0).to(dtype=block.output_activation.dtype)
-            output_reconstruction_magnitude = block.residual_sum.abs()
+            output_reconstruction_magnitude = block.output_magnitude
         else:
             output_routing = block.output_sign.to(dtype=block.output_activation.dtype)
             output_reconstruction_magnitude = block.output_magnitude
@@ -421,7 +543,7 @@ def normalize_layer_tokens(raw: str | list[str]) -> list[str]:
 
 
 def resolve_target_sites(all_sites: Sequence[str], raw_layers: str | list[str]) -> list[str]:
-    eligible_sites = [site for site in all_sites if site == "stem" or site.endswith(".output")]
+    eligible_sites = [site for site in all_sites if site == "stem" or site.endswith(".branch") or site.endswith(".output")]
     if isinstance(raw_layers, str) and raw_layers.strip().lower() == "all":
         return eligible_sites
 
@@ -432,14 +554,12 @@ def resolve_target_sites(all_sites: Sequence[str], raw_layers: str | list[str]) 
         token_lower = token.lower()
         if token_lower == "all":
             return eligible_sites
-        if token.endswith(".branch"):
-            raise ValueError(
-                "Branch-site interventions are disabled in the ResNet runner. "
-                "Use 'stem', explicit '.output' sites, or bare block names such as 'layer2.0'."
-            )
         if token in available:
             resolved.append(token)
             continue
+        branch_name = f"{token}.branch"
+        if branch_name in available:
+            resolved.append(branch_name)
         output_name = f"{token}.output"
         if output_name in available:
             resolved.append(output_name)
@@ -464,50 +584,6 @@ def resolve_scope_groups(target_sites: Sequence[str], scope: str) -> list[tuple[
     raise ValueError(f"Unsupported scope: {scope}")
 
 
-def register_replacement_hooks(model: torch.nn.Module, replacements: Mapping[str, torch.Tensor]):
-    handles: list[torch.utils.hooks.RemovableHandle] = []
-
-    if "stem" in replacements:
-        stem_tensor = replacements["stem"]
-
-        def stem_hook(_module, _inputs, _output):
-            return stem_tensor
-
-        handles.append(model.relu.register_forward_hook(stem_hook))
-
-    for layer_name in ("layer1", "layer2", "layer3", "layer4"):
-        layer = getattr(model, layer_name)
-        for block_index, block in enumerate(layer):
-            output_key = f"{layer_name}.{block_index}.output"
-
-            def block_hook(_module, _inputs, output, *, output_key=output_key):
-                if output_key in replacements:
-                    replacement = replacements[output_key]
-                    if replacement.shape != output.shape:
-                        raise RuntimeError(
-                            f"Replacement shape mismatch for {output_key}: expected {tuple(output.shape)}, "
-                            f"got {tuple(replacement.shape)}"
-                        )
-                    return replacement
-                return output
-
-            handles.append(block.register_forward_hook(block_hook))
-    return handles
-
-
-def forward_with_replacements(
-    model: torch.nn.Module,
-    x: torch.Tensor,
-    replacements: Mapping[str, torch.Tensor],
-) -> torch.Tensor:
-    handles = register_replacement_hooks(model, replacements)
-    try:
-        return model(x)
-    finally:
-        for handle in handles:
-            handle.remove()
-
-
 def build_generator(device: torch.device, seed: int) -> torch.Generator:
     if device.type == "cuda":
         generator = torch.Generator(device=device)
@@ -525,35 +601,14 @@ def bernoulli_mask_like(reference: torch.Tensor, prob: float, generator: torch.G
     return torch.rand(reference.shape, device=reference.device, generator=generator) < prob
 
 
-def build_gate_flip_replacements(
-    states: Mapping[str, SiteState],
-    sites: Sequence[str],
-    prob: float,
-    generator: torch.Generator,
-) -> dict[str, torch.Tensor]:
-    replacements: dict[str, torch.Tensor] = {}
-    for site in sites:
-        state = states[site]
-        if prob <= 0.0:
-            replacements[site] = state.activation
-            continue
-        mask = bernoulli_mask_like(state.routing, prob, generator)
-        if torch.all((state.routing == 0) | (state.routing == 1)):
-            flipped_routing = torch.where(mask, 1.0 - state.routing, state.routing)
-        else:
-            flipped_routing = torch.where(mask, -state.routing, state.routing)
-        replacements[site] = flipped_routing.to(dtype=state.activation.dtype) * state.reconstruction_magnitude
-    return replacements
-
-
 def compute_global_mean_magnitudes(
     model: torch.nn.Module,
     loader: DataLoader,
     target_sites: Sequence[str],
     device: torch.device,
-) -> dict[str, torch.Tensor]:
+) -> float:
     activation_name = resolve_model_activation_name(model)
-    global_sums: dict[str, torch.Tensor] = {}
+    total_sum = 0.0
     total_count = 0
 
     with torch.no_grad():
@@ -562,42 +617,16 @@ def compute_global_mean_magnitudes(
             y = y.to(device, non_blocking=True)
             artifacts = extract_resnet_gates(model, x)
             states = extract_site_states(artifacts, activation_name)
-            total_count += y.size(0)
 
             for site in target_sites:
-                batch_sum = states[site].magnitude.sum(dim=0)
-                if site not in global_sums:
-                    global_sums[site] = batch_sum.clone()
-                else:
-                    global_sums[site] += batch_sum
+                batch_sum = states[site].magnitude.sum()
+                total_sum += float(batch_sum.item())
+                total_count += int(states[site].magnitude.numel())
 
     if total_count == 0:
         raise ValueError("Calibration loader is empty")
 
-    return {site: total / total_count for site, total in global_sums.items()}
-
-
-def build_projected_magnitude_replacements(
-    states: Mapping[str, SiteState],
-    sites: Sequence[str],
-    prob: float,
-    generator: torch.Generator,
-    global_means: Mapping[str, torch.Tensor],
-) -> dict[str, torch.Tensor]:
-    replacements: dict[str, torch.Tensor] = {}
-    for site in sites:
-        state = states[site]
-        if prob <= 0.0:
-            replacements[site] = state.activation
-            continue
-        mean_mag = global_means[site].to(device=state.activation.device, dtype=state.activation.dtype)
-        while mean_mag.dim() < state.magnitude.dim():
-            mean_mag = mean_mag.unsqueeze(0)
-        mean_mag = mean_mag.expand_as(state.magnitude)
-        mask = bernoulli_mask_like(state.magnitude, prob, generator)
-        replaced_mag = torch.where(mask, mean_mag, state.magnitude)
-        replacements[site] = state.routing.to(dtype=state.activation.dtype) * replaced_mag
-    return replacements
+    return total_sum / float(total_count)
 
 
 def collect_dataset_examples(dataset: Dataset, indices: Sequence[int]) -> list[tuple[torch.Tensor, int]]:
@@ -638,23 +667,536 @@ def choose_pair_indices(
     return pairs
 
 
-def build_transplant_replacements(
-    recipient_states: Mapping[str, SiteState],
-    donor_states: Mapping[str, SiteState],
+def build_site_state(
+    *,
+    activation: torch.Tensor,
+    activation_name: str,
+    preactivation: torch.Tensor | None = None,
+) -> SiteState:
+    if activation_name == "relu":
+        if preactivation is None:
+            raise ValueError("ReLU site state reconstruction requires the preactivation tensor")
+        routing = (preactivation > 0).to(dtype=activation.dtype)
+        magnitude = preactivation.abs()
+        reconstruction_magnitude = magnitude
+    else:
+        routing = torch.where(activation > 0, torch.ones_like(activation), -torch.ones_like(activation))
+        magnitude = activation.abs()
+        reconstruction_magnitude = magnitude
+    return SiteState(
+        activation=activation,
+        routing=routing,
+        magnitude=magnitude,
+        reconstruction_magnitude=reconstruction_magnitude,
+    )
+
+
+def compose_with_routing(routing: torch.Tensor, magnitude: torch.Tensor, *, dtype: torch.dtype) -> torch.Tensor:
+    return routing.to(dtype=dtype) * magnitude.to(dtype=dtype)
+
+
+def build_gate_flip_masks(
+    clean_states: Mapping[str, SiteState],
     sites: Sequence[str],
-    direction: str,
+    prob: float,
+    generator: torch.Generator,
 ) -> dict[str, torch.Tensor]:
-    replacements: dict[str, torch.Tensor] = {}
+    return {site: bernoulli_mask_like(clean_states[site].routing, prob, generator) for site in sites}
+
+
+def build_projected_magnitude_specs(
+    clean_states: Mapping[str, SiteState],
+    sites: Sequence[str],
+    prob: float,
+    generator: torch.Generator,
+    replacement_mode: str,
+    global_mean: float | None,
+) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
+    masks: dict[str, torch.Tensor] = {}
+    replacement_values: dict[str, torch.Tensor] = {}
     for site in sites:
-        recipient = recipient_states[site]
-        donor = donor_states[site]
-        if direction == "sign_from_recipient_mag_from_donor":
-            replacements[site] = recipient.routing.to(dtype=recipient.activation.dtype) * donor.reconstruction_magnitude
-        elif direction == "sign_from_donor_mag_from_recipient":
-            replacements[site] = donor.routing.to(dtype=recipient.activation.dtype) * recipient.reconstruction_magnitude
+        reference = clean_states[site].magnitude
+        masks[site] = bernoulli_mask_like(reference, prob, generator)
+        if replacement_mode == "global_mean":
+            if global_mean is None:
+                raise ValueError("global_mean replacement mode requires a calibration scalar")
+            replacement_values[site] = torch.full_like(reference, float(global_mean))
+        elif replacement_mode == "gaussian":
+            replacement_values[site] = torch.randn(
+                reference.shape,
+                generator=generator,
+                device=reference.device,
+                dtype=reference.dtype,
+            ).abs()
         else:
-            raise ValueError(f"Unsupported transplant direction: {direction}")
-    return replacements
+            raise ValueError(f"Unsupported projected magnitude mode: {replacement_mode}")
+    return masks, replacement_values
+
+
+def apply_gate_flip_site(
+    fresh_state: SiteState,
+    site_key: str,
+    target_sites: set[str],
+    flip_masks: Mapping[str, torch.Tensor],
+) -> torch.Tensor:
+    if site_key not in target_sites:
+        return fresh_state.activation
+    mask = flip_masks[site_key]
+    if torch.all((fresh_state.routing == 0) | (fresh_state.routing == 1)):
+        routing = torch.where(mask, 1.0 - fresh_state.routing, fresh_state.routing)
+    else:
+        routing = torch.where(mask, -fresh_state.routing, fresh_state.routing)
+    return compose_with_routing(routing, fresh_state.reconstruction_magnitude, dtype=fresh_state.activation.dtype)
+
+
+def apply_projected_magnitude_site(
+    fresh_state: SiteState,
+    clean_state: SiteState,
+    site_key: str,
+    target_sites: set[str],
+    projection_active: bool,
+    replacement_masks: Mapping[str, torch.Tensor],
+    replacement_values: Mapping[str, torch.Tensor],
+) -> tuple[torch.Tensor, bool]:
+    base_magnitude = fresh_state.reconstruction_magnitude
+    if site_key in target_sites:
+        projection_active = True
+        intervened = torch.where(
+            replacement_masks[site_key],
+            replacement_values[site_key].to(device=base_magnitude.device, dtype=base_magnitude.dtype),
+            base_magnitude,
+        )
+        return compose_with_routing(clean_state.routing, intervened, dtype=fresh_state.activation.dtype), projection_active
+    if projection_active:
+        return compose_with_routing(clean_state.routing, base_magnitude, dtype=fresh_state.activation.dtype), projection_active
+    return fresh_state.activation, projection_active
+
+
+def apply_transplant_site(
+    recipient_state: SiteState,
+    donor_state: SiteState,
+    site_key: str,
+    target_sites: set[str],
+    direction: str,
+) -> torch.Tensor:
+    if site_key not in target_sites:
+        return recipient_state.activation
+    if direction == "sign_from_recipient_mag_from_donor":
+        return compose_with_routing(
+            recipient_state.routing,
+            donor_state.magnitude,
+            dtype=recipient_state.activation.dtype,
+        )
+    if direction == "sign_from_donor_mag_from_recipient":
+        return compose_with_routing(
+            donor_state.routing,
+            recipient_state.magnitude,
+            dtype=recipient_state.activation.dtype,
+        )
+    raise ValueError(f"Unsupported transplant direction: {direction}")
+
+
+def forward_basic_block_gate_flip(
+    block: BasicBlock,
+    current: torch.Tensor,
+    *,
+    activation_name: str,
+    block_name: str,
+    target_sites: set[str],
+    flip_masks: Mapping[str, torch.Tensor],
+) -> torch.Tensor:
+    out = block.conv1(current)
+    out = block.bn1(out)
+    branch_preact = out
+    out = block.relu(out)
+    branch_state = build_site_state(activation=out, activation_name=activation_name, preactivation=branch_preact)
+    out = apply_gate_flip_site(branch_state, f"{block_name}.branch", target_sites, flip_masks)
+
+    out = block.conv2(out)
+    out = block.bn2(out)
+    identity = current if block.downsample is None else block.downsample(current)
+    residual_sum = out + identity
+    out = block.relu(residual_sum)
+    output_state = build_site_state(activation=out, activation_name=activation_name, preactivation=residual_sum)
+    return apply_gate_flip_site(output_state, f"{block_name}.output", target_sites, flip_masks)
+
+
+def forward_bottleneck_gate_flip(
+    block: Bottleneck,
+    current: torch.Tensor,
+    *,
+    activation_name: str,
+    block_name: str,
+    target_sites: set[str],
+    flip_masks: Mapping[str, torch.Tensor],
+) -> torch.Tensor:
+    out = block.conv1(current)
+    out = block.bn1(out)
+    out = block.relu(out)
+    out = block.conv2(out)
+    out = block.bn2(out)
+    branch_preact = out
+    out = block.relu(out)
+    branch_state = build_site_state(activation=out, activation_name=activation_name, preactivation=branch_preact)
+    out = apply_gate_flip_site(branch_state, f"{block_name}.branch", target_sites, flip_masks)
+
+    out = block.conv3(out)
+    out = block.bn3(out)
+    identity = current if block.downsample is None else block.downsample(current)
+    residual_sum = out + identity
+    out = block.relu(residual_sum)
+    output_state = build_site_state(activation=out, activation_name=activation_name, preactivation=residual_sum)
+    return apply_gate_flip_site(output_state, f"{block_name}.output", target_sites, flip_masks)
+
+
+def forward_resnet_with_gate_flip(
+    model: ResNet,
+    x: torch.Tensor,
+    *,
+    activation_name: str,
+    target_sites: set[str],
+    flip_masks: Mapping[str, torch.Tensor],
+) -> torch.Tensor:
+    current = model.conv1(x)
+    current = model.bn1(current)
+    stem_preact = current
+    current = model.relu(current)
+    stem_state = build_site_state(activation=current, activation_name=activation_name, preactivation=stem_preact)
+    current = apply_gate_flip_site(stem_state, "stem", target_sites, flip_masks)
+    current = model.maxpool(current)
+
+    for layer_name in ("layer1", "layer2", "layer3", "layer4"):
+        layer = getattr(model, layer_name)
+        for block_index, block in enumerate(layer):
+            block_name = f"{layer_name}.{block_index}"
+            if isinstance(block, BasicBlock):
+                current = forward_basic_block_gate_flip(
+                    block,
+                    current,
+                    activation_name=activation_name,
+                    block_name=block_name,
+                    target_sites=target_sites,
+                    flip_masks=flip_masks,
+                )
+            elif isinstance(block, Bottleneck):
+                current = forward_bottleneck_gate_flip(
+                    block,
+                    current,
+                    activation_name=activation_name,
+                    block_name=block_name,
+                    target_sites=target_sites,
+                    flip_masks=flip_masks,
+                )
+            else:
+                raise TypeError(f"Unsupported block type: {type(block).__name__}")
+
+    current = model.avgpool(current)
+    current = torch.flatten(current, 1)
+    return model.fc(current)
+
+
+def forward_basic_block_projected(
+    block: BasicBlock,
+    current: torch.Tensor,
+    *,
+    activation_name: str,
+    block_name: str,
+    clean_states: Mapping[str, SiteState],
+    target_sites: set[str],
+    projection_active: bool,
+    replacement_masks: Mapping[str, torch.Tensor],
+    replacement_values: Mapping[str, torch.Tensor],
+) -> tuple[torch.Tensor, bool]:
+    out = block.conv1(current)
+    out = block.bn1(out)
+    branch_preact = out
+    out = block.relu(out)
+    branch_state = build_site_state(activation=out, activation_name=activation_name, preactivation=branch_preact)
+    out, projection_active = apply_projected_magnitude_site(
+        branch_state,
+        clean_states[f"{block_name}.branch"],
+        f"{block_name}.branch",
+        target_sites,
+        projection_active,
+        replacement_masks,
+        replacement_values,
+    )
+
+    out = block.conv2(out)
+    out = block.bn2(out)
+    identity = current if block.downsample is None else block.downsample(current)
+    residual_sum = out + identity
+    out = block.relu(residual_sum)
+    output_state = build_site_state(activation=out, activation_name=activation_name, preactivation=residual_sum)
+    return (
+        *apply_projected_magnitude_site(
+            output_state,
+            clean_states[f"{block_name}.output"],
+            f"{block_name}.output",
+            target_sites,
+            projection_active,
+            replacement_masks,
+            replacement_values,
+        ),
+    )
+
+
+def forward_bottleneck_projected(
+    block: Bottleneck,
+    current: torch.Tensor,
+    *,
+    activation_name: str,
+    block_name: str,
+    clean_states: Mapping[str, SiteState],
+    target_sites: set[str],
+    projection_active: bool,
+    replacement_masks: Mapping[str, torch.Tensor],
+    replacement_values: Mapping[str, torch.Tensor],
+) -> tuple[torch.Tensor, bool]:
+    out = block.conv1(current)
+    out = block.bn1(out)
+    out = block.relu(out)
+    out = block.conv2(out)
+    out = block.bn2(out)
+    branch_preact = out
+    out = block.relu(out)
+    branch_state = build_site_state(activation=out, activation_name=activation_name, preactivation=branch_preact)
+    out, projection_active = apply_projected_magnitude_site(
+        branch_state,
+        clean_states[f"{block_name}.branch"],
+        f"{block_name}.branch",
+        target_sites,
+        projection_active,
+        replacement_masks,
+        replacement_values,
+    )
+
+    out = block.conv3(out)
+    out = block.bn3(out)
+    identity = current if block.downsample is None else block.downsample(current)
+    residual_sum = out + identity
+    out = block.relu(residual_sum)
+    output_state = build_site_state(activation=out, activation_name=activation_name, preactivation=residual_sum)
+    return (
+        *apply_projected_magnitude_site(
+            output_state,
+            clean_states[f"{block_name}.output"],
+            f"{block_name}.output",
+            target_sites,
+            projection_active,
+            replacement_masks,
+            replacement_values,
+        ),
+    )
+
+
+def forward_resnet_with_projected_magnitude(
+    model: ResNet,
+    x: torch.Tensor,
+    *,
+    activation_name: str,
+    clean_states: Mapping[str, SiteState],
+    target_sites: set[str],
+    replacement_masks: Mapping[str, torch.Tensor],
+    replacement_values: Mapping[str, torch.Tensor],
+) -> torch.Tensor:
+    current = model.conv1(x)
+    current = model.bn1(current)
+    stem_preact = current
+    current = model.relu(current)
+    stem_state = build_site_state(activation=current, activation_name=activation_name, preactivation=stem_preact)
+    projection_active = False
+    current, projection_active = apply_projected_magnitude_site(
+        stem_state,
+        clean_states["stem"],
+        "stem",
+        target_sites,
+        projection_active,
+        replacement_masks,
+        replacement_values,
+    )
+    current = model.maxpool(current)
+
+    for layer_name in ("layer1", "layer2", "layer3", "layer4"):
+        layer = getattr(model, layer_name)
+        for block_index, block in enumerate(layer):
+            block_name = f"{layer_name}.{block_index}"
+            if isinstance(block, BasicBlock):
+                current, projection_active = forward_basic_block_projected(
+                    block,
+                    current,
+                    activation_name=activation_name,
+                    block_name=block_name,
+                    clean_states=clean_states,
+                    target_sites=target_sites,
+                    projection_active=projection_active,
+                    replacement_masks=replacement_masks,
+                    replacement_values=replacement_values,
+                )
+            elif isinstance(block, Bottleneck):
+                current, projection_active = forward_bottleneck_projected(
+                    block,
+                    current,
+                    activation_name=activation_name,
+                    block_name=block_name,
+                    clean_states=clean_states,
+                    target_sites=target_sites,
+                    projection_active=projection_active,
+                    replacement_masks=replacement_masks,
+                    replacement_values=replacement_values,
+                )
+            else:
+                raise TypeError(f"Unsupported block type: {type(block).__name__}")
+
+    current = model.avgpool(current)
+    current = torch.flatten(current, 1)
+    return model.fc(current)
+
+
+def forward_basic_block_transplant(
+    recipient_block: BasicBlock,
+    donor_block: BasicBlock,
+    recipient_current: torch.Tensor,
+    donor_current: torch.Tensor,
+    *,
+    activation_name: str,
+    block_name: str,
+    target_sites: set[str],
+    direction: str,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    out_r = recipient_block.conv1(recipient_current)
+    out_r = recipient_block.bn1(out_r)
+    branch_preact_r = out_r
+    out_r = recipient_block.relu(out_r)
+    branch_state_r = build_site_state(activation=out_r, activation_name=activation_name, preactivation=branch_preact_r)
+
+    out_d = donor_block.conv1(donor_current)
+    out_d = donor_block.bn1(out_d)
+    branch_preact_d = out_d
+    out_d = donor_block.relu(out_d)
+    branch_state_d = build_site_state(activation=out_d, activation_name=activation_name, preactivation=branch_preact_d)
+    out_r = apply_transplant_site(branch_state_r, branch_state_d, f"{block_name}.branch", target_sites, direction)
+
+    out_r = recipient_block.conv2(out_r)
+    out_r = recipient_block.bn2(out_r)
+    identity_r = recipient_current if recipient_block.downsample is None else recipient_block.downsample(recipient_current)
+    residual_sum_r = out_r + identity_r
+    out_r = recipient_block.relu(residual_sum_r)
+    output_state_r = build_site_state(activation=out_r, activation_name=activation_name, preactivation=residual_sum_r)
+
+    out_d = donor_block.conv2(out_d)
+    out_d = donor_block.bn2(out_d)
+    identity_d = donor_current if donor_block.downsample is None else donor_block.downsample(donor_current)
+    residual_sum_d = out_d + identity_d
+    out_d = donor_block.relu(residual_sum_d)
+    output_state_d = build_site_state(activation=out_d, activation_name=activation_name, preactivation=residual_sum_d)
+    out_r = apply_transplant_site(output_state_r, output_state_d, f"{block_name}.output", target_sites, direction)
+    return out_r, out_d
+
+
+def forward_bottleneck_transplant(
+    recipient_block: Bottleneck,
+    donor_block: Bottleneck,
+    recipient_current: torch.Tensor,
+    donor_current: torch.Tensor,
+    *,
+    activation_name: str,
+    block_name: str,
+    target_sites: set[str],
+    direction: str,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    out_r = recipient_block.conv1(recipient_current)
+    out_r = recipient_block.bn1(out_r)
+    out_r = recipient_block.relu(out_r)
+    out_r = recipient_block.conv2(out_r)
+    out_r = recipient_block.bn2(out_r)
+    branch_preact_r = out_r
+    out_r = recipient_block.relu(out_r)
+    branch_state_r = build_site_state(activation=out_r, activation_name=activation_name, preactivation=branch_preact_r)
+
+    out_d = donor_block.conv1(donor_current)
+    out_d = donor_block.bn1(out_d)
+    out_d = donor_block.relu(out_d)
+    out_d = donor_block.conv2(out_d)
+    out_d = donor_block.bn2(out_d)
+    branch_preact_d = out_d
+    out_d = donor_block.relu(out_d)
+    branch_state_d = build_site_state(activation=out_d, activation_name=activation_name, preactivation=branch_preact_d)
+    out_r = apply_transplant_site(branch_state_r, branch_state_d, f"{block_name}.branch", target_sites, direction)
+
+    out_r = recipient_block.conv3(out_r)
+    out_r = recipient_block.bn3(out_r)
+    identity_r = recipient_current if recipient_block.downsample is None else recipient_block.downsample(recipient_current)
+    residual_sum_r = out_r + identity_r
+    out_r = recipient_block.relu(residual_sum_r)
+    output_state_r = build_site_state(activation=out_r, activation_name=activation_name, preactivation=residual_sum_r)
+
+    out_d = donor_block.conv3(out_d)
+    out_d = donor_block.bn3(out_d)
+    identity_d = donor_current if donor_block.downsample is None else donor_block.downsample(donor_current)
+    residual_sum_d = out_d + identity_d
+    out_d = donor_block.relu(residual_sum_d)
+    output_state_d = build_site_state(activation=out_d, activation_name=activation_name, preactivation=residual_sum_d)
+    out_r = apply_transplant_site(output_state_r, output_state_d, f"{block_name}.output", target_sites, direction)
+    return out_r, out_d
+
+
+def forward_resnet_with_transplant(
+    model: ResNet,
+    recipient_x: torch.Tensor,
+    donor_x: torch.Tensor,
+    *,
+    activation_name: str,
+    target_sites: set[str],
+    direction: str,
+) -> torch.Tensor:
+    current_r = model.conv1(recipient_x)
+    current_r = model.bn1(current_r)
+    stem_preact_r = current_r
+    current_r = model.relu(current_r)
+    stem_state_r = build_site_state(activation=current_r, activation_name=activation_name, preactivation=stem_preact_r)
+
+    current_d = model.conv1(donor_x)
+    current_d = model.bn1(current_d)
+    stem_preact_d = current_d
+    current_d = model.relu(current_d)
+    stem_state_d = build_site_state(activation=current_d, activation_name=activation_name, preactivation=stem_preact_d)
+    current_r = apply_transplant_site(stem_state_r, stem_state_d, "stem", target_sites, direction)
+    current_r = model.maxpool(current_r)
+    current_d = model.maxpool(current_d)
+
+    for layer_name in ("layer1", "layer2", "layer3", "layer4"):
+        layer = getattr(model, layer_name)
+        for block_index, block in enumerate(layer):
+            block_name = f"{layer_name}.{block_index}"
+            if isinstance(block, BasicBlock):
+                current_r, current_d = forward_basic_block_transplant(
+                    block,
+                    block,
+                    current_r,
+                    current_d,
+                    activation_name=activation_name,
+                    block_name=block_name,
+                    target_sites=target_sites,
+                    direction=direction,
+                )
+            elif isinstance(block, Bottleneck):
+                current_r, current_d = forward_bottleneck_transplant(
+                    block,
+                    block,
+                    current_r,
+                    current_d,
+                    activation_name=activation_name,
+                    block_name=block_name,
+                    target_sites=target_sites,
+                    direction=direction,
+                )
+            else:
+                raise TypeError(f"Unsupported block type: {type(block).__name__}")
+
+    current_r = model.avgpool(current_r)
+    current_r = torch.flatten(current_r, 1)
+    return model.fc(current_r)
 
 
 def evaluate_gate_flip(
@@ -667,6 +1209,7 @@ def evaluate_gate_flip(
 ) -> dict[str, Any]:
     results: list[dict[str, Any]] = []
     activation_name = resolve_model_activation_name(model)
+    target_site_set = set(target_sites)
     with torch.no_grad():
         for prob_index, flip_prob in enumerate(config.gate_flip.flip_probs):
             for trial_idx in range(config.gate_flip.trials):
@@ -677,13 +1220,16 @@ def evaluate_gate_flip(
                     x = x.to(device, non_blocking=True)
                     y = y.to(device, non_blocking=True)
 
-                    # Gate extraction comes only from Resnet/gate_extraction.py.
                     artifacts = extract_resnet_gates(model, x)
-                    states = extract_site_states(artifacts, activation_name)
-                    replacements = build_gate_flip_replacements(states, target_sites, flip_prob, generator)
-
-                    # Flips are applied by feeding those extracted activations back through the same sites.
-                    logits = forward_with_replacements(model, x, replacements)
+                    clean_states = extract_site_states(artifacts, activation_name)
+                    flip_masks = build_gate_flip_masks(clean_states, target_sites, flip_prob, generator)
+                    logits = forward_resnet_with_gate_flip(
+                        model,
+                        x,
+                        activation_name=activation_name,
+                        target_sites=target_site_set,
+                        flip_masks=flip_masks,
+                    )
                     correct += int((logits.argmax(dim=1) == y).sum().item())
                     total += y.size(0)
 
@@ -702,7 +1248,7 @@ def evaluate_gate_flip(
         "checkpoint_name": checkpoint_spec.name,
         "seed_index": checkpoint_spec.seed_index,
         "gate_extractor": str((RESNET_DIR / "gate_extraction.py").resolve()),
-        "site_semantics": "clean stem and post-block output interventions only",
+        "site_semantics": "stem plus internal branch and block output interventions with propagating forward dynamics",
         "results": results,
     }
 
@@ -717,7 +1263,9 @@ def evaluate_projected_magnitude(
     device: torch.device,
 ) -> dict[str, Any]:
     activation_name = resolve_model_activation_name(model)
-    global_means = compute_global_mean_magnitudes(model, calibration_loader, target_sites, device)
+    global_mean: float | None = None
+    if config.projected_magnitude.mode == "global_mean":
+        global_mean = compute_global_mean_magnitudes(model, calibration_loader, target_sites, device)
     grouped_sites = resolve_scope_groups(target_sites, config.projected_magnitude.scope)
     results: list[dict[str, Any]] = []
 
@@ -733,15 +1281,24 @@ def evaluate_projected_magnitude(
                         y = y.to(device, non_blocking=True)
 
                         artifacts = extract_resnet_gates(model, x)
-                        states = extract_site_states(artifacts, activation_name)
-                        replacements = build_projected_magnitude_replacements(
-                            states=states,
+                        clean_states = extract_site_states(artifacts, activation_name)
+                        replacement_masks, replacement_values = build_projected_magnitude_specs(
+                            clean_states=clean_states,
                             sites=scope_sites,
                             prob=replace_prob,
                             generator=generator,
-                            global_means=global_means,
+                            replacement_mode=config.projected_magnitude.mode,
+                            global_mean=global_mean,
                         )
-                        logits = forward_with_replacements(model, x, replacements)
+                        logits = forward_resnet_with_projected_magnitude(
+                            model,
+                            x,
+                            activation_name=activation_name,
+                            clean_states=clean_states,
+                            target_sites=set(scope_sites),
+                            replacement_masks=replacement_masks,
+                            replacement_values=replacement_values,
+                        )
                         correct += int((logits.argmax(dim=1) == y).sum().item())
                         total += y.size(0)
 
@@ -761,8 +1318,14 @@ def evaluate_projected_magnitude(
         "checkpoint_name": checkpoint_spec.name,
         "seed_index": checkpoint_spec.seed_index,
         "gate_extractor": str((RESNET_DIR / "gate_extraction.py").resolve()),
-        "site_semantics": "clean stem and post-block output interventions only",
-        "magnitude_reference": "global_mean_activation_magnitude",
+        "site_semantics": "stem plus internal branch and block output interventions with downstream clean-routing projection",
+        "projected_magnitude_mode": config.projected_magnitude.mode,
+        "magnitude_reference": (
+            "global_scalar_activation_magnitude"
+            if config.projected_magnitude.mode == "global_mean"
+            else "abs_unit_gaussian"
+        ),
+        "global_mean_magnitude": global_mean,
         "results": results,
     }
 
@@ -806,17 +1369,14 @@ def evaluate_transplant(
                             recipient_x = recipient_x.unsqueeze(0).to(device)
                             donor_x = donor_x.unsqueeze(0).to(device)
 
-                            recipient_artifacts = extract_resnet_gates(model, recipient_x)
-                            donor_artifacts = extract_resnet_gates(model, donor_x)
-                            recipient_states = extract_site_states(recipient_artifacts, activation_name)
-                            donor_states = extract_site_states(donor_artifacts, activation_name)
-                            replacements = build_transplant_replacements(
-                                recipient_states=recipient_states,
-                                donor_states=donor_states,
-                                sites=scope_sites,
+                            logits = forward_resnet_with_transplant(
+                                model,
+                                recipient_x,
+                                donor_x,
+                                activation_name=activation_name,
+                                target_sites=set(scope_sites),
                                 direction=direction,
                             )
-                            logits = forward_with_replacements(model, recipient_x, replacements)
                             correct += int(logits.argmax(dim=1).item() == recipient_y)
                             total += 1
 
@@ -837,7 +1397,7 @@ def evaluate_transplant(
         "checkpoint_name": checkpoint_spec.name,
         "seed_index": checkpoint_spec.seed_index,
         "gate_extractor": str((RESNET_DIR / "gate_extraction.py").resolve()),
-        "site_semantics": "clean stem and post-block output interventions only",
+        "site_semantics": "stem plus internal branch and block output interventions with propagating recipient/donor forward dynamics",
         "results": results,
     }
 
@@ -874,7 +1434,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                 "checkpoint_name": checkpoint_spec.name,
                 "seed_index": checkpoint_spec.seed_index,
                 "gate_extractor": str((RESNET_DIR / "gate_extraction.py").resolve()),
-                "site_semantics": "clean stem and post-block output interventions only",
+                "site_semantics": "stem plus internal branch and block output interventions",
                 "target_eval_split": config.eval_split,
             },
         )

@@ -116,7 +116,7 @@ class AnalysisFFNN(nn.Module):
             if self.activation == "relu":
                 gate_feature = relu_gate(preactivation)
                 signed_gate = gate_feature
-                magnitude = activation.abs()
+                magnitude = preactivation.abs()
                 intervention_magnitude = magnitude
             else:
                 gate_feature = (activation > 0).to(torch.float32)
@@ -214,27 +214,37 @@ class AnalysisFFNN(nn.Module):
 
     def logits_from_clean_mean_magnitude(
         self,
+        x: torch.Tensor,
         clean_artifacts: ForwardAnalysisArtifacts,
         mu: float,
     ) -> torch.Tensor:
         if not clean_artifacts.layers:
             batch_size = clean_artifacts.logits.size(0)
             return self.output_layer(torch.zeros(batch_size, self.output_layer.in_features, device=clean_artifacts.logits.device, dtype=clean_artifacts.logits.dtype))
-        reference = clean_artifacts.layers[-1].activation
-        mu_tensor = torch.tensor(float(mu), device=reference.device, dtype=reference.dtype)
-        for layer_artifact in clean_artifacts.layers:
-            if self.activation == "relu":
-                hidden = layer_artifact.gate_feature.to(reference.dtype) * mu_tensor
-            else:
-                hidden = layer_artifact.signed_gate.to(reference.dtype) * mu_tensor
-        return self.output_layer(hidden)
+        replacement_masks = {
+            layer_idx: torch.ones_like(layer_artifact.intervention_magnitude, dtype=torch.bool)
+            for layer_idx, layer_artifact in enumerate(clean_artifacts.layers)
+        }
+        replacement_values = {
+            layer_idx: torch.full_like(layer_artifact.intervention_magnitude, float(mu))
+            for layer_idx, layer_artifact in enumerate(clean_artifacts.layers)
+        }
+        return self.forward_with_projected_magnitude_replacement(
+            x=x,
+            clean_cache=clean_artifacts,
+            routing_cache=clean_artifacts,
+            replacement_masks=replacement_masks,
+            replacement_values=replacement_values,
+            target_layers=list(range(self.depth)),
+        )
 
     def forward_with_mean_magnitude(self, x: torch.Tensor, mu: float) -> torch.Tensor:
         clean_artifacts = self.forward_with_analysis(x)
-        return self.logits_from_clean_mean_magnitude(clean_artifacts, mu)
+        return self.logits_from_clean_mean_magnitude(x, clean_artifacts, mu)
 
     def logits_from_clean_partial_mean_magnitude(
         self,
+        x: torch.Tensor,
         clean_artifacts: ForwardAnalysisArtifacts,
         mu: float,
         replace_prob: float,
@@ -249,51 +259,77 @@ class AnalysisFFNN(nn.Module):
                 dtype=clean_artifacts.logits.dtype,
             )
             return self.output_layer(zeros)
-        reference = clean_artifacts.layers[-1].activation
-        hidden = reference
-        mu_tensor = torch.tensor(float(mu), device=reference.device, dtype=reference.dtype)
-        for layer_artifact in clean_artifacts.layers:
-            base_magnitude = layer_artifact.magnitude.to(reference.dtype)
+        replacement_masks = {}
+        replacement_values = {}
+        for layer_idx, layer_artifact in enumerate(clean_artifacts.layers):
+            base = layer_artifact.intervention_magnitude
             if replace_prob > 0.0:
                 mask = torch.rand(
-                    base_magnitude.shape,
+                    base.shape,
                     generator=generator,
-                    device=base_magnitude.device,
+                    device=base.device,
                     dtype=torch.float32,
                 ) < replace_prob
-                magnitude = torch.where(mask, mu_tensor, base_magnitude)
             else:
-                magnitude = base_magnitude
-            if self.activation == "relu":
-                hidden = layer_artifact.gate_feature.to(reference.dtype) * magnitude
-            else:
-                hidden = layer_artifact.signed_gate.to(reference.dtype) * magnitude
-        return self.output_layer(hidden)
+                mask = torch.zeros_like(base, dtype=torch.bool)
+            replacement_masks[layer_idx] = mask
+            replacement_values[layer_idx] = torch.full_like(base, float(mu))
+        return self.forward_with_projected_magnitude_replacement(
+            x=x,
+            clean_cache=clean_artifacts,
+            routing_cache=clean_artifacts,
+            replacement_masks=replacement_masks,
+            replacement_values=replacement_values,
+            target_layers=list(range(self.depth)),
+        )
 
     def forward_with_projected_magnitude_replacement(
         self,
         x: torch.Tensor,
         clean_cache: ForwardAnalysisArtifacts,
         routing_cache: ForwardAnalysisArtifacts,
-        replacement_magnitudes: Mapping[int, torch.Tensor],
         target_layers: Sequence[int],
+        replacement_magnitudes: Mapping[int, torch.Tensor] | None = None,
+        replacement_masks: Mapping[int, torch.Tensor] | None = None,
+        replacement_values: Mapping[int, torch.Tensor] | None = None,
     ) -> torch.Tensor:
         if not clean_cache.layers:
             return clean_cache.logits
+        if replacement_masks is None:
+            if replacement_magnitudes is None:
+                raise ValueError("Provide either replacement_magnitudes or replacement_masks/replacement_values")
+            replacement_masks = {
+                layer_idx: torch.ones_like(magnitude, dtype=torch.bool)
+                for layer_idx, magnitude in replacement_magnitudes.items()
+            }
+            replacement_values = dict(replacement_magnitudes)
+        elif replacement_values is None:
+            raise ValueError("replacement_values must be provided when replacement_masks are specified")
         target_layer_set = set(target_layers)
         first_target = min(target_layer_set) if target_layer_set else self.depth
         current = x.view(x.size(0), -1)
         for layer_idx, layer in enumerate(self.hidden_layers):
+            if layer_idx < first_target:
+                current = clean_cache.layers[layer_idx].activation
+                continue
             preactivation = layer(current)
             routing_layer = routing_cache.layers[layer_idx]
             if layer_idx in target_layer_set:
-                current = self.compose_hidden_from_preactivation_and_routing(
-                    preactivation=preactivation,
-                    routing_layer=routing_layer,
-                    override_magnitude=replacement_magnitudes[layer_idx],
+                if self.activation == "relu":
+                    fresh_magnitude = preactivation.abs()
+                else:
+                    fresh_magnitude = apply_activation(preactivation, self.activation).abs()
+                current = self.compose_hidden_from_routing_and_magnitude(
+                    routing_layer,
+                    torch.where(
+                        replacement_masks[layer_idx],
+                        replacement_values[layer_idx].to(
+                            device=fresh_magnitude.device,
+                            dtype=fresh_magnitude.dtype,
+                        ),
+                        fresh_magnitude,
+                    ),
                 )
-            elif layer_idx < first_target:
-                current = clean_cache.layers[layer_idx].activation
             else:
                 current = self.project_preactivation_to_clean_routing(
                     preactivation=preactivation,

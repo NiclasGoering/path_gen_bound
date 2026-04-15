@@ -135,13 +135,14 @@ def extract_ffnn_gates(
     layers: List[LayerGateArtifacts] = []
     for layer_index, preactivation in enumerate(preactivations):
         activation_tensor = apply_activation(preactivation, activation_name)
+        magnitude = preactivation.abs() if activation_name == "relu" else activation_tensor.abs()
         layers.append(
             LayerGateArtifacts(
                 layer_index=layer_index,
                 preactivation=preactivation,
                 activation=activation_tensor,
                 sign=sign_minus(activation_tensor),
-                magnitude=activation_tensor.abs(),
+                magnitude=magnitude,
             )
         )
     return FFNNGateArtifacts(logits=logits, layers=layers)

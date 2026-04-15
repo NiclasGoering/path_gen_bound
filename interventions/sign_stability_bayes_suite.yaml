@@ -1,0 +1,83 @@
+outdir: /home/goring/path_gen_bound/paper2_randomexp/bayes/sign_stability_bayes_suite
+
+seed: 42
+devices: [0, 1, 2, 3]
+autocast_dtype: bf16
+use_tf32: true
+resnet_channels_last: true
+stratified_subsets: true
+
+sigma_values: [0.0, 1.0e-4, 3.0e-4, 1.0e-3, 3.0e-3, 1.0e-2, 3.0e-2]
+tau_values: [0.0, 1.0e-4, 3.0e-4, 1.0e-3, 3.0e-3, 1.0e-2]
+num_mc_samples: 64
+perturbation_chunk_size: 1
+perturb_all_trainable: false
+compute_last_layer_only_metrics: true
+compute_layerwise_metrics: true
+compute_class_reduced_active_constraints: true
+compute_epsilon_bar: true
+compute_sign_knn_if_available: false
+compute_gate_bridge_metrics: true
+knn_k: 5
+knn_batch_size: 1024
+margin_weight_eps: 1.0e-4
+margin_quantile_sample_size: 2000000
+z1_threshold_values: [0.5, 1.0, 1.5, 2.0, 2.5, 3.0]
+gate_margin_top_competitors: 1
+store_clean_gate_metadata: true
+
+families:
+  - family: ffnn
+    batch_size: 1024
+    num_workers: 8
+    eval_split: test
+    eval_subset: 10000
+    train_subset: null
+    test_subset: null
+    knn_train_subset: null
+    checkpoints:
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d01_w0004.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d01_w0008.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d01_w0016.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d01_w0032.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d01_w0064.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d01_w0128.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d01_w0256.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d01_w0512.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d01_w1024.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d03_w0004.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d03_w0008.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d03_w0016.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d03_w0032.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d03_w0064.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d03_w0128.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d03_w0256.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d03_w0512.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d03_w1024.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d05_w0004.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d05_w0008.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d05_w0016.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d05_w0032.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d05_w0064.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d05_w0128.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d05_w0256.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d05_w0512.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d05_w1024.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d07_w0004.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d07_w0008.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d07_w0016.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d07_w0032.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d07_w0064.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d07_w0128.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d07_w0256.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d07_w0512.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d07_w1024.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d10_w0004.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d10_w0008.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d10_w0016.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d10_w0032.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d10_w0064.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d10_w0128.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d10_w0256.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d10_w0512.pt
+      - path: /home/goring/path_gen_bound/paper2_randomexp/gate_stab/outputs_silusvhn2/model_checkpoints/d10_w1024.pt

@@ -1,0 +1,57 @@
+model_family: resnet
+
+checkpoints:
+  - name: gelu_interv
+    path: /home/goring/path_gen_bound/Resnet/results_inter/gelu
+  - name: eelu_interv
+    path: /home/goring/path_gen_bound/Resnet/results_inter/relu
+  - name: silu_interv
+    path: /home/goring/path_gen_bound/Resnet/results_inter/silu
+  - name: tanh_interv
+    path: /home/goring/path_gen_bound/Resnet/results_inter/tanh
+
+outdir: /home/goring/path_gen_bound/Resnet/results/projected_magnitude_gaussian_only
+dataset: null
+data_root: /home/goring/path_gen_bound/data
+
+batch_size: 128
+num_workers: 4
+device: cuda:0
+seed: 42
+
+eval_split: test
+train_subset: null
+test_subset: null
+stratified_subsets: true
+
+gate_flip:
+  enabled: true
+  flip_probs: [0.0, 0.01, 0.02, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
+  flip_layers: all
+  trials: 1
+
+projected_magnitude:
+  enabled: true
+  mode: gaussian
+  replace_probs: [0.0, 0.01, 0.02, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
+  layers: all
+  scope: both
+  trials: 1
+  calibration_split: train
+  calibration_subset: null
+  eval_split: test
+  eval_subset: null
+
+transplant:
+  enabled: false
+  scope: both
+  layers: all
+  pairing: [same_class, different_class]
+  direction:
+    - sign_from_recipient_mag_from_donor
+    - sign_from_donor_mag_from_recipient
+  eval_split: test
+  eval_subset: 1024
+  trials: 1
+  max_pairs: 512
+  seed: 123

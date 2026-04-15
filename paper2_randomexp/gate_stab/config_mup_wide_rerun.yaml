@@ -1,0 +1,47 @@
+# Dedicated rerun config for the problematic wide/deep models only.
+# Assumption: "width above 2" meant "depth > 2".
+
+# --- Dataset ---
+dataset: "svhn"
+num_classes: 10
+train_subset: 70000
+test_subset: 10000
+
+# --- Architecture grid ---
+architecture: "ffnn"
+activation: "silu"
+widths: [2048, 4096]
+depths: [3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+
+# --- Training ---
+optimizer: "adamw"
+parameterization: "mup"
+mup_reference_width: 128
+learning_rate: 0.0003
+tanh_lr_scale: 0.2
+batch_size: 256
+epochs: 100
+weight_decay: 0.01
+gradient_clip_norm: 1.0
+seed: 42
+ffnn_auto_lr_scaling: true
+ffnn_lr_reference_width: 128
+ffnn_lr_reference_depth: 6
+ffnn_lr_width_power: 0.5
+ffnn_lr_depth_power: 0.5
+ffnn_lr_scale_min: 0.1
+ffnn_lr_scale_max: 1.0
+
+# --- Sign-code analysis ---
+erasure_fractions: [0.0, 0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
+erasure_repeats: 10
+knn_k: 5
+
+# --- GPU assignment ---
+num_gpus: 4 
+
+# --- Output ---
+output_dir: "outputs_silusvhn2"
+save_final_models: true
+reuse_saved_models: true
+checkpoint_dtype: "float32"
