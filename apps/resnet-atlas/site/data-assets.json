@@ -672,6 +672,16 @@
       "sha256": "0c093b306bec7b5e3f621938ad3144ae5790f7e1b68fc9e72840f94373900beb"
     },
     {
+      "path": "structure.json.gz",
+      "bytes": 897670,
+      "sha256": "0c806ccfdd703b772e3e567154e65a90fca0cf476a1f68f662a9aadb21aa2c08"
+    },
+    {
+      "path": "structure_validation.json",
+      "bytes": 4116,
+      "sha256": "f1ac244c394871557c79acc4a1d162070a2a981defc32c0102db72aa8362dfd2"
+    },
+    {
       "path": "validation.json",
       "bytes": 313,
       "sha256": "e1926b9deb12ba2c7da75e16439d77c2f33c1fb6bf6b04c2c5fa0c52eb3f655d"

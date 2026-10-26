@@ -1,0 +1,154 @@
+{
+  "slurm_job": 13082671,
+  "seconds": 47.0,
+  "gpu": "NVIDIA RTX 6000 Ada Generation",
+  "discovery_images": 500,
+  "confirmation_images": 500,
+  "validation": {
+    "passed": true,
+    "images": 1000,
+    "discovery": 500,
+    "confirmation": 500,
+    "layers": 17,
+    "assertions": "independent raw-bit family responses, exhaustive channel coverage, exact ON/OFF tree memberships and leaf coverage, discovery gains/predictions, confirmation metrics, detector balanced accuracies, family-link correlations, projection neighborhood recall",
+    "summary": [
+      {
+        "id": "stem",
+        "families": 11,
+        "tree_confirmation_accuracy": 0.202,
+        "cat_dog_confirmation_accuracy": 0.54,
+        "neighborhood_recall_5": 0.2386,
+        "pca_recall_5": 0.0598
+      },
+      {
+        "id": "layer1.0.branch",
+        "families": 10,
+        "tree_confirmation_accuracy": 0.172,
+        "cat_dog_confirmation_accuracy": 0.48,
+        "neighborhood_recall_5": 0.1278,
+        "pca_recall_5": 0.0392
+      },
+      {
+        "id": "layer1.0.out",
+        "families": 11,
+        "tree_confirmation_accuracy": 0.188,
+        "cat_dog_confirmation_accuracy": 0.49,
+        "neighborhood_recall_5": 0.141,
+        "pca_recall_5": 0.029
+      },
+      {
+        "id": "layer1.1.branch",
+        "families": 10,
+        "tree_confirmation_accuracy": 0.18,
+        "cat_dog_confirmation_accuracy": 0.48,
+        "neighborhood_recall_5": 0.1914,
+        "pca_recall_5": 0.0298
+      },
+      {
+        "id": "layer1.1.out",
+        "families": 11,
+        "tree_confirmation_accuracy": 0.138,
+        "cat_dog_confirmation_accuracy": 0.62,
+        "neighborhood_recall_5": 0.1918,
+        "pca_recall_5": 0.027
+      },
+      {
+        "id": "layer2.0.branch",
+        "families": 10,
+        "tree_confirmation_accuracy": 0.154,
+        "cat_dog_confirmation_accuracy": 0.54,
+        "neighborhood_recall_5": 0.1746,
+        "pca_recall_5": 0.0166
+      },
+      {
+        "id": "layer2.0.out",
+        "families": 10,
+        "tree_confirmation_accuracy": 0.18,
+        "cat_dog_confirmation_accuracy": 0.48,
+        "neighborhood_recall_5": 0.2616,
+        "pca_recall_5": 0.0384
+      },
+      {
+        "id": "layer2.1.branch",
+        "families": 10,
+        "tree_confirmation_accuracy": 0.16,
+        "cat_dog_confirmation_accuracy": 0.54,
+        "neighborhood_recall_5": 0.2428,
+        "pca_recall_5": 0.0312
+      },
+      {
+        "id": "layer2.1.out",
+        "families": 10,
+        "tree_confirmation_accuracy": 0.204,
+        "cat_dog_confirmation_accuracy": 0.52,
+        "neighborhood_recall_5": 0.2554,
+        "pca_recall_5": 0.0222
+      },
+      {
+        "id": "layer3.0.branch",
+        "families": 10,
+        "tree_confirmation_accuracy": 0.246,
+        "cat_dog_confirmation_accuracy": 0.63,
+        "neighborhood_recall_5": 0.2444,
+        "pca_recall_5": 0.03
+      },
+      {
+        "id": "layer3.0.out",
+        "families": 10,
+        "tree_confirmation_accuracy": 0.232,
+        "cat_dog_confirmation_accuracy": 0.68,
+        "neighborhood_recall_5": 0.2746,
+        "pca_recall_5": 0.0296
+      },
+      {
+        "id": "layer3.1.branch",
+        "families": 10,
+        "tree_confirmation_accuracy": 0.254,
+        "cat_dog_confirmation_accuracy": 0.61,
+        "neighborhood_recall_5": 0.3278,
+        "pca_recall_5": 0.032
+      },
+      {
+        "id": "layer3.1.out",
+        "families": 10,
+        "tree_confirmation_accuracy": 0.308,
+        "cat_dog_confirmation_accuracy": 0.7,
+        "neighborhood_recall_5": 0.3668,
+        "pca_recall_5": 0.038
+      },
+      {
+        "id": "layer4.0.branch",
+        "families": 10,
+        "tree_confirmation_accuracy": 0.412,
+        "cat_dog_confirmation_accuracy": 0.68,
+        "neighborhood_recall_5": 0.3712,
+        "pca_recall_5": 0.0428
+      },
+      {
+        "id": "layer4.0.out",
+        "families": 10,
+        "tree_confirmation_accuracy": 0.606,
+        "cat_dog_confirmation_accuracy": 0.71,
+        "neighborhood_recall_5": 0.4136,
+        "pca_recall_5": 0.0448
+      },
+      {
+        "id": "layer4.1.branch",
+        "families": 10,
+        "tree_confirmation_accuracy": 0.604,
+        "cat_dog_confirmation_accuracy": 0.8,
+        "neighborhood_recall_5": 0.4272,
+        "pca_recall_5": 0.063
+      },
+      {
+        "id": "layer4.1.out",
+        "families": 10,
+        "tree_confirmation_accuracy": 0.546,
+        "cat_dog_confirmation_accuracy": 0.76,
+        "neighborhood_recall_5": 0.4528,
+        "pca_recall_5": 0.0824
+      }
+    ]
+  },
+  "original_export_source_sha256": "5820d527bd4a4232b6b12c9ea8f5c86375eac758c38077bde27d0e365af269f2"
+}

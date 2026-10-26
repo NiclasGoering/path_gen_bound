@@ -1,0 +1,25 @@
+{
+  "passed": true,
+  "url": "http://127.0.0.1:8874/",
+  "checks": [
+    "opens directly on the deepest structure overview",
+    "measured organization covers all17 sites",
+    "automatically surfaces response families",
+    "automatically surfaces a readable gate partition",
+    "overview loads without downloading large raw gate or magnitude banks",
+    "desktop overview fits viewport",
+    "structure playback uses precomputed organization without raw-bank downloads",
+    "contrast displays measured confirmation result",
+    "family selection reveals its measured responses and members",
+    "family evidence includes lower-response examples",
+    "same image cohort persists through depth",
+    "cross-stage response correspondence is available",
+    "automatically discovered split opens its exact spatial gate",
+    "raw microscope uses measured neighborhood map with correct method label",
+    "phone overview fits viewport",
+    "no browser runtime exceptions",
+    "no application console errors"
+  ],
+  "runtimeExceptions": [],
+  "consoleWarnings": []
+}

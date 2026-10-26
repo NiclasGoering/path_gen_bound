@@ -62,3 +62,18 @@ Compressed data files use browser-native gzip decompression. A current Chrome, F
 The GPU export and slice jobs are recorded in `qa/precompute_results.json`. `qa/browser_results.json` records real-data browser checks. Run `python python/validate_export.py --data /path/to/data --cache /path/to/raw` to audit all exported spatial bits, summary identities, nearest-neighbor distances, and detail coverage. Run `node qa/browser.mjs` against a local preview server for browser QA.
 
 `site/data-assets.json` pins every precomputed web asset by SHA-256 and byte count. `site/stage_data.py` verifies these hashes before copying assets into a deployment. The deployment includes those pinned assets; GitHub source excludes the bulk data and model checkpoint.
+
+## Structure-first overview
+
+The default view starts at the final gate site and surfaces organization before individual units. `python/structure_atlas.py` discovers channel response families and short exact-gate decision trees from the existing bank. A fixed class-balanced 500/500 discovery/confirmation split controls fitting: family definitions and rankings use discovery images, and displayed validation outcomes use confirmation labels. Three class contrasts are fixed in advance. Trees are interpretable readouts of the sign code; they are not the ResNet's residual computation graph. Families are groups of similar responses rather than established semantic concepts.
+
+Each layer has a label-free t-SNE view of complete-code square-root Hamming distances, alongside the original PCA and shared image coordinates. The visualization uses all bank images without labels (transductive). `python/validate_structure.py --data /path/to/data --enrich` independently checks family responses against original spatial bits, complete channel membership, exact tree leaf cells, discovery gains, confirmation predictions, detector accuracies, and response correspondences. It also computes how many of each image's five original-code neighbors survive in each 2D map. Gaps and cluster areas are not physical input geometry.
+
+```bash
+python python/structure_atlas.py --data /path/to/data --cache /path/to/raw \
+  --output /path/to/data/structure.json.gz --device cuda
+python python/validate_structure.py --data /path/to/data --enrich
+node qa/structure_browser.mjs
+```
+
+Family cards include higher- and lower-response natural examples. A fixed image cohort can stay highlighted while depth changes. Response-family links compare the same confirmation images across five major stages; those links represent association, not causal wiring.

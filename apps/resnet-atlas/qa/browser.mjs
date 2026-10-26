@@ -15,7 +15,7 @@ function check(value,label){if(!value)throw new Error('CHECK FAILED: '+label);ch
 async function screenshot(name){const r=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});writeFileSync(path.join(root,'previews',name),Buffer.from(r.data,'base64'));}
 try{
  const {targetId}=await send('Target.createTarget',{url:'about:blank'},null);session=(await send('Target.attachToTarget',{targetId,flatten:true},null)).sessionId;await send('Runtime.enable');await send('Page.enable');await send('Emulation.setDeviceMetricsOverride',{width:1560,height:1300,deviceScaleFactor:1,mobile:false});await send('Page.navigate',{url});
- await waitFor('window.Atlas?.manifest && !document.getElementById("application").hidden && document.getElementById("gate-state").textContent.includes("/")');
+ await waitFor('window.AtlasStructure?.data && document.querySelectorAll(".st-family-card").length>0');await evaluate('await Atlas.setLayer(0);Atlas.setView("projection");await Atlas.ensureSite(0);Atlas.render()');
  check(await evaluate('Atlas.manifest.images.length===1000 && Atlas.manifest.layers.length===17'),'1000 genuine images and all17 gate sites');
  check(await evaluate('Atlas.manifest.model.gates_per_image===557056'),'complete557056 spatial gates per image');
  check(await evaluate('document.documentElement.scrollWidth<=innerWidth'),'desktop layout fits viewport');

@@ -10,3 +10,5 @@ site/.openai/
 !site/data-assets.json
 !qa/browser_results.json
 !qa/precompute_results.json
+
+!qa/*_results.json
