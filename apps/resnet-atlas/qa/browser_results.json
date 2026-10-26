@@ -1,0 +1,33 @@
+{
+  "passed": true,
+  "url": "http://127.0.0.1:8874/",
+  "checks": [
+    "1000 genuine images and all17 gate sites",
+    "complete557056 spatial gates per image",
+    "desktop layout fits viewport",
+    "whole image journey available without loading all magnitudes",
+    "loads complete gate bank for site0",
+    "loads complete gate bank for site4",
+    "loads complete gate bank for site8",
+    "loads complete gate bank for site12",
+    "loads complete gate bank for site16",
+    "last channel and spatial gate accessible",
+    "individual gates combine into joint-code partition",
+    "joint-code groups are computed from real bits",
+    "image selection updates original prediction",
+    "map contains an individually selectable image point",
+    "clicking a map point selects that real image",
+    "shared image coordinates stay fixed across layers",
+    "real input planes cover four images and all17 prefixes",
+    "arbitrary gate coefficients load for local geometry",
+    "sampled nonlinear tessellation mode works",
+    "changing input plane selects matching real image",
+    "phone layout fits viewport",
+    "readable mobile selector covers all17 sites",
+    "mobile site selector changes the real gate bank",
+    "no browser runtime exceptions",
+    "no application console errors"
+  ],
+  "runtimeExceptions": [],
+  "consoleWarnings": []
+}

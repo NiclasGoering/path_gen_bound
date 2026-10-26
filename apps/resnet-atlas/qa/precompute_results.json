@@ -1,0 +1,32 @@
+{
+  "export_job": 13082650,
+  "slices_validation_job": 13082654,
+  "export_provenance": {
+    "seed": 20261026,
+    "dataset": "CIFAR-10 official test set",
+    "dataset_archive_sha256": "6d958be074577803d12ecdefd02955f39262c83c16fe9348329d7fe0b5c001ce",
+    "bank_per_class": 100,
+    "selection": "seeded random, class-balanced; no model-dependent selection",
+    "torch": "2.5.1+cu124",
+    "numpy": "2.2.0",
+    "python": "3.13.1",
+    "device": "cuda",
+    "gpu": "NVIDIA GeForce RTX 2080 Ti",
+    "forward_trace_max_abs_error": 0.0,
+    "elapsed_seconds": 76.67
+  },
+  "validation": {
+    "passed": true,
+    "images": 1000,
+    "layers": 17,
+    "gates_per_image": 557056,
+    "spatial_magnitude_images": 20,
+    "assertions": "bit layout/cache equality, sign rates, all channel on fractions, residual means, positive/abs consistency, exact Hamming neighbor thresholds, quantized detail sign consistency"
+  },
+  "slices": {
+    "bases": 4,
+    "grid": 41,
+    "sites": 17
+  },
+  "asset_bytes": 185360243
+}
