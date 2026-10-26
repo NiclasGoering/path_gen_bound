@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#f4f3ee"><meta name="description" content="Explore the organization of a real ResNet: response families, confirmed gate partitions, and image neighborhoods across depth.">
-<title>Sign Atlas · Inside a ResNet</title><link rel="stylesheet" href="style.css?v=structure-2"><link rel="stylesheet" href="slice.css?v=structure-2"><link rel="stylesheet" href="structure.css?v=structure-2">
+<title>Sign Atlas · Inside a ResNet</title><link rel="stylesheet" href="style.css?v=structure-2"><link rel="stylesheet" href="slice.css?v=structure-2"><link rel="stylesheet" href="structure.css?v=structure-3">
 </head>
 <body>
 <header class="topbar"><a class="brand" href="#"><span class="brand-mark">◈</span><span>SIGN ATLAS</span><span class="brand-divider">/</span><span class="brand-light">RESNET</span></a><div class="top-meta"><span class="status-dot"></span><span id="model-tag">WIDTH 64 · FROZEN CHECKPOINT</span></div><button id="method-button" class="text-button">How to read this atlas ↗</button></header>
@@ -35,5 +35,5 @@
 </main>
 <dialog id="help-dialog"><button id="close-help" class="dialog-close" aria-label="Close guide">×</button><div class="eyebrow">A QUICK FIELD GUIDE</div><h2>Begin with a pattern.<br>Then follow its evidence.</h2><ol><li><strong>Start with Structure.</strong> Choose a class contrast, inspect the automatically selected gate splits, and compare the response families.</li><li><strong>Click a point.</strong> Its image, prediction, and spatial gate mask appear on the right.</li><li><strong>Choose a gate site.</strong> The image stays selected as you move through the network.</li><li><strong>Choose a channel and location.</strong> The map shows precisely which images turn that spatial gate ON or OFF.</li><li><strong>Pin several gates.</strong> Their joint binary code partitions the bank into finer groups. Turn on sampled regions to see their geography.</li><li><strong>Compare depth.</strong> Use the timeline or play button. The neighbor-purity curve measures structure in the original code, beyond the 2D view.</li></ol><p class="dialog-footnote">Keyboard: ← / → change gate site. Space plays or pauses. Escape closes this guide.</p></dialog>
 <div id="toast" role="status" hidden></div>
-<script src="app.js?v=structure-2"></script><script src="slice.js?v=structure-2"></script><script src="structure.js?v=structure-2"></script>
+<script src="app.js?v=structure-2"></script><script src="slice.js?v=structure-2"></script><script src="structure.js?v=structure-3"></script>
 </body></html>
