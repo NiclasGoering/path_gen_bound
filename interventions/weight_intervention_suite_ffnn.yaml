@@ -1,0 +1,35 @@
+outdir: /home/goring/path_gen_bound/interventions/results/weight_intervention_suite_ffnn
+
+seed: 42
+devices: [0, 1, 2, 3]
+autocast_dtype: bf16
+use_tf32: true
+resnet_channels_last: true
+stratified_subsets: true
+
+epsilon_relative_values: [0.0, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5]
+flip_fraction_values: [0.001, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2]
+
+random_trials: 8
+magnitude_trials: 8
+candidate_pool_size: 8192
+projection_constraint_count: 2048
+projection_passes: 3
+flip_margin_eps: 1.0e-4
+
+families:
+  - family: ffnn
+    batch_size: 4096
+    num_workers: 8
+    train_subset: null
+    test_subset: null
+    candidate_subset: 16384
+    checkpoints:
+      - name: gelu_interv
+        path: /home/goring/path_gen_bound/FFNN_reg/results/results_interv_gelu
+      - name: relu_interv
+        path: /home/goring/path_gen_bound/FFNN_reg/results/results_interv_relu
+      - name: silu_interv
+        path: /home/goring/path_gen_bound/FFNN_reg/results/results_interv_silu
+      - name: tanh_interv
+        path: /home/goring/path_gen_bound/FFNN_reg/results/results_interv_tanh

@@ -518,6 +518,7 @@ def evaluate_model_accuracy(
                 raise ValueError("mu is required for mag_flip evaluation")
             clean_artifacts = model.forward_with_analysis(x)
             logits = model.logits_from_clean_partial_mean_magnitude(
+                x=x,
                 clean_artifacts=clean_artifacts,
                 mu=mu,
                 replace_prob=mag_replace_prob,

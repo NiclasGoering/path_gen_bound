@@ -1,12 +1,15 @@
 dataset: svhn
 data_root: data
-output_json: FFNN_reg/results/results_bound/1603_gelu.json
+output_json: FFNN_reg/results_0604/results_reg10_full_all/0204.json
+gpu_ids: [0, 1, 2,3]
 # Single seed: `42`
 # Multiple seeds: `0,1,2` -> writes `..._seed0.json`, `..._seed1.json`, `..._seed2.json`
 seed: 0
 
-epochs: 2000
+epochs: 5000
 n_eval: 5
+# Always record train/test metrics for the first N epochs, regardless of n_eval.
+dense_eval_until_epoch: 50
 batch_size: 1024
 lr: 0.0001
 min_lr: 0.0
@@ -15,22 +18,56 @@ optimizer: adamw
 momentum: 0.9
 scheduler: cosine
 
-hidden_dim: 1024
+# Single width: `1024`
+# Width sweep: `[2, 3, 8, 16, 32, 64, 128, 256, 512, 1024]`
+# When multiple widths are provided, runs write width-suffixed outputs such as `..._w128.json`.
+hidden_dim: [1024]
 depth: 6
-activation: gelu
+# Single activation: `relu`
+# Multiple activations: `gelu,silu,relu,tanh`
+# When multiple activations are provided, runs are distributed across `gpu_ids`
+# when multiple slots are available; otherwise they run serially. Outputs are
+# activation-suffixed such as `..._gelu.json`.
+activation: gelu,silu,relu,tanh
 
-reg10: true
-reg10_weight: 150.0
+reg10: false
+# Continuous Reg10 on hidden activations h_1(x), ..., h_L(x).
+# Keep this mutually exclusive with `reg10`.
+reg10_cont: true
+reg10_weight: 2500.0
 reg10_tau: 0.005
 reg10_eps: 1.0e-8
 reg10_layers: all
 # Keep Reg10 off through this epoch, then begin the ramp.
-reg10_ramp_start_epoch: 100
-reg10_ramp_epochs: 1000
+reg10_ramp_start_epoch: 5
+reg10_ramp_epochs: 500
 
 num_workers: 4
 device: cuda
 no_amp: false
+
+# Last-hidden-layer kNN uses a fixed training subset as the bank and a fixed held-out
+# test subset as queries, so the reported accuracy/error is on unseen data.
+last_hidden_knn: true
+# `sign` matches the gate/sign-code kNN used by the correlation analysis.
+# Set to `continuous` to recover the old Euclidean hidden-state probe.
+last_hidden_knn_mode: sign
+# Training-bank subset size. If <= 0 or >= train set size, uses the full train set.
+last_hidden_knn_subset_size: 20000
+# Query subset size drawn from the held-out test set. `0` means use the full test set.
+last_hidden_knn_test_subset_size: 0
+last_hidden_knn_k: 15
+# After dense_eval_until_epoch, kNN is evaluated more sparsely than model accuracy.
+last_hidden_knn_eval_every: 15
+last_hidden_knn_batch_size: 1024
+last_hidden_knn_query_chunk_size: 512
+last_hidden_knn_train_block_size: 4096
+
+# Track the same FFNN last-layer theory quantities used by the correlation plots.
+last_layer_theory: true
+last_layer_theory_eval_every: 15
+last_layer_theory_rho_m_assumed: 0.0
+last_layer_theory_nu_floor: 1.0e-6
 
 # Master switch for all complexity / generalization proxy metrics.
 metrics: false

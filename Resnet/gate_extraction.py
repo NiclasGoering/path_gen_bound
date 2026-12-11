@@ -11,6 +11,7 @@ from torchvision.models.resnet import BasicBlock, Bottleneck, ResNet
 @dataclass
 class ResidualBlockGateArtifacts:
     block_name: str
+    branch_preactivation: torch.Tensor
     branch_activation: torch.Tensor
     branch_sign: torch.Tensor
     branch_magnitude: torch.Tensor
@@ -47,6 +48,7 @@ def extract_resnet_gates(model: ResNet, x: torch.Tensor) -> ResNetGateArtifacts:
 
     stem_cache: Dict[str, torch.Tensor] = {}
     block_inputs: Dict[str, torch.Tensor] = {}
+    block_branch_preactivation: Dict[str, torch.Tensor] = {}
     block_bn2: Dict[str, torch.Tensor] = {}
     block_identity: Dict[str, torch.Tensor] = {}
     block_relu_outputs: Dict[str, List[torch.Tensor]] = {}
@@ -84,6 +86,12 @@ def extract_resnet_gates(model: ResNet, x: torch.Tensor) -> ResNetGateArtifacts:
 
                 return hook
 
+            def make_branch_preact_hook(name: str):
+                def hook(_module: nn.Module, _inputs: tuple[torch.Tensor, ...], output: torch.Tensor) -> None:
+                    block_branch_preactivation[name] = output
+
+                return hook
+
             def make_identity_hook(name: str):
                 def hook(_module: nn.Module, _inputs: tuple[torch.Tensor, ...], output: torch.Tensor) -> None:
                     block_identity[name] = output
@@ -103,6 +111,8 @@ def extract_resnet_gates(model: ResNet, x: torch.Tensor) -> ResNetGateArtifacts:
                 return hook
 
             handles.append(block.register_forward_pre_hook(make_pre_hook(block_name)))
+            branch_bn = block.bn1 if isinstance(block, BasicBlock) else block.bn2
+            handles.append(branch_bn.register_forward_hook(make_branch_preact_hook(block_name)))
             terminal_bn = block.bn2 if isinstance(block, BasicBlock) else block.bn3
             handles.append(terminal_bn.register_forward_hook(make_bn2_hook(block_name)))
             if block.downsample is not None:
@@ -122,7 +132,7 @@ def extract_resnet_gates(model: ResNet, x: torch.Tensor) -> ResNetGateArtifacts:
     stem_preactivation = stem_cache["preactivation"]
     stem = stem_cache["activation"]
     stem_sign = sign_minus(stem)
-    stem_magnitude = stem.abs()
+    stem_magnitude = stem_preactivation.abs() if isinstance(model.relu, nn.ReLU) else stem.abs()
 
     blocks: List[ResidualBlockGateArtifacts] = []
     for layer_name in ("layer1", "layer2", "layer3", "layer4"):
@@ -138,22 +148,25 @@ def extract_resnet_gates(model: ResNet, x: torch.Tensor) -> ResNetGateArtifacts:
 
             hidden_in = block_inputs[block_name]
             identity = hidden_in if block.downsample is None else block_identity[block_name]
+            branch_preactivation = block_branch_preactivation[block_name]
             branch_activation = branch_outputs[0] if isinstance(block, BasicBlock) else branch_outputs[1]
             residual_sum = block_bn2[block_name] + identity
             block_output = block_outputs[block_name]
+            relu_mode = isinstance(block.relu, nn.ReLU)
 
             blocks.append(
                 ResidualBlockGateArtifacts(
                     block_name=block_name,
+                    branch_preactivation=branch_preactivation,
                     branch_activation=branch_activation,
-                    branch_sign=sign_minus(branch_activation),
-                    branch_magnitude=branch_activation.abs(),
+                    branch_sign=sign_minus(branch_activation if not relu_mode else branch_preactivation),
+                    branch_magnitude=branch_preactivation.abs() if relu_mode else branch_activation.abs(),
                     residual_sum=residual_sum,
                     residual_sum_sign=sign_minus(residual_sum),
                     residual_sum_magnitude=residual_sum.abs(),
                     output_activation=block_output,
                     output_sign=sign_minus(block_output),
-                    output_magnitude=block_output.abs(),
+                    output_magnitude=residual_sum.abs() if relu_mode else block_output.abs(),
                 )
             )
     return ResNetGateArtifacts(

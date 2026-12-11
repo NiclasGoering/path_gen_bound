@@ -10,6 +10,7 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 import torch
+import torch.nn as nn
 import yaml
 from sklearn.model_selection import StratifiedShuffleSplit
 from torch.utils.data import DataLoader, Dataset, Subset
@@ -20,10 +21,10 @@ if str(FFNN_REG_DIR) not in sys.path:
     sys.path.insert(0, str(FFNN_REG_DIR))
 
 from gate_extraction import apply_activation, extract_ffnn_gates, resolve_activation_spec, sign_minus
-from models_analysis import AnalysisFFNN, ForwardAnalysisArtifacts, build_model_from_checkpoint_dict
 
 
 CONFIG_PATH = SCRIPT_DIR / "gate_flip_analysis.yaml"
+PROJECTED_MAGNITUDE_MODES = {"global_mean", "gaussian"}
 
 
 @dataclass
@@ -60,6 +61,7 @@ class TransplantConfig:
 @dataclass
 class ProjectedMagnitudeConfig:
     enabled: bool
+    mode: str
     replace_probs: list[float]
     layers: str
     scope: str
@@ -88,6 +90,205 @@ class AnalysisConfig:
     gate_flip: GateFlipSweepConfig
     projected_magnitude: ProjectedMagnitudeConfig
     transplant: TransplantConfig
+
+
+@dataclass
+class LayerAnalysisArtifacts:
+    preactivation: torch.Tensor
+    activation: torch.Tensor
+    gate_feature: torch.Tensor
+    signed_gate: torch.Tensor
+    magnitude: torch.Tensor
+    intervention_magnitude: torch.Tensor
+
+
+@dataclass
+class ForwardAnalysisArtifacts:
+    logits: torch.Tensor
+    layers: list[LayerAnalysisArtifacts]
+
+
+def init_hidden_layer(layer: nn.Linear, activation: str) -> None:
+    if activation == "tanh":
+        nn.init.xavier_normal_(layer.weight, gain=nn.init.calculate_gain("tanh"))
+    elif activation in {"gelu", "gaussian"}:
+        nn.init.xavier_normal_(layer.weight, gain=1.0)
+    else:
+        nn.init.kaiming_normal_(layer.weight, nonlinearity="relu")
+    nn.init.zeros_(layer.bias)
+
+
+def signed_sign(x: torch.Tensor) -> torch.Tensor:
+    sign = torch.sign(x)
+    return torch.where(sign == 0, torch.ones_like(sign), sign)
+
+
+def relu_gate(x: torch.Tensor) -> torch.Tensor:
+    return (x > 0).to(torch.float32)
+
+
+class AnalysisFFNN(nn.Module):
+    def __init__(
+        self,
+        input_dim: int,
+        hidden_dim: int,
+        depth: int,
+        activation: str = "relu",
+        num_classes: int = 10,
+    ) -> None:
+        super().__init__()
+        self.input_dim = int(input_dim)
+        self.hidden_dim = int(hidden_dim)
+        self.depth = int(depth)
+        self.activation = resolve_activation_spec(activation)
+        self.num_classes = int(num_classes)
+
+        hidden_layers: list[nn.Linear] = []
+        dim = self.input_dim
+        for _ in range(self.depth):
+            layer = nn.Linear(dim, self.hidden_dim)
+            init_hidden_layer(layer, self.activation)
+            hidden_layers.append(layer)
+            dim = self.hidden_dim
+
+        self.hidden_layers = nn.ModuleList(hidden_layers)
+        self.output_layer = nn.Linear(dim, self.num_classes)
+        nn.init.xavier_normal_(self.output_layer.weight)
+        nn.init.zeros_(self.output_layer.bias)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x = x.view(x.size(0), -1)
+        for layer in self.hidden_layers:
+            x = apply_activation(layer(x), self.activation)
+        return self.output_layer(x)
+
+    def forward_with_clean_cache(self, x: torch.Tensor) -> ForwardAnalysisArtifacts:
+        return self.forward_with_analysis(x)
+
+    def forward_with_analysis(self, x: torch.Tensor) -> ForwardAnalysisArtifacts:
+        hidden = x.view(x.size(0), -1)
+        layers: list[LayerAnalysisArtifacts] = []
+        for layer in self.hidden_layers:
+            preactivation = layer(hidden)
+            activation = apply_activation(preactivation, self.activation)
+            if self.activation == "relu":
+                gate_feature = relu_gate(preactivation)
+                signed_gate = gate_feature
+                magnitude = preactivation.abs()
+                intervention_magnitude = magnitude
+            else:
+                gate_feature = (activation > 0).to(torch.float32)
+                signed_gate = signed_sign(activation)
+                magnitude = activation.abs()
+                intervention_magnitude = magnitude
+            layers.append(
+                LayerAnalysisArtifacts(
+                    preactivation=preactivation,
+                    activation=activation,
+                    gate_feature=gate_feature,
+                    signed_gate=signed_gate,
+                    magnitude=magnitude,
+                    intervention_magnitude=intervention_magnitude,
+                )
+            )
+            hidden = activation
+        logits = self.output_layer(hidden)
+        return ForwardAnalysisArtifacts(logits=logits, layers=layers)
+
+    def compose_hidden_from_routing_and_magnitude(
+        self,
+        layer_artifact: LayerAnalysisArtifacts,
+        magnitude: torch.Tensor,
+    ) -> torch.Tensor:
+        if self.activation == "relu":
+            return layer_artifact.gate_feature.to(magnitude.dtype) * magnitude
+        return layer_artifact.signed_gate.to(magnitude.dtype) * magnitude
+
+    def compose_hidden_from_preactivation_and_routing(
+        self,
+        preactivation: torch.Tensor,
+        routing_layer: LayerAnalysisArtifacts,
+        override_magnitude: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        if override_magnitude is None:
+            if self.activation == "relu":
+                magnitude = preactivation.abs()
+            else:
+                magnitude = apply_activation(preactivation, self.activation).abs()
+        else:
+            magnitude = override_magnitude.to(device=preactivation.device, dtype=preactivation.dtype)
+        return self.compose_hidden_from_routing_and_magnitude(routing_layer, magnitude)
+
+    def project_preactivation_to_clean_routing(
+        self,
+        preactivation: torch.Tensor,
+        clean_layer: LayerAnalysisArtifacts,
+    ) -> torch.Tensor:
+        return self.compose_hidden_from_preactivation_and_routing(
+            preactivation=preactivation,
+            routing_layer=clean_layer,
+        )
+
+    def forward_with_projected_magnitude_replacement(
+        self,
+        x: torch.Tensor,
+        clean_cache: ForwardAnalysisArtifacts,
+        routing_cache: ForwardAnalysisArtifacts,
+        replacement_masks: Mapping[int, torch.Tensor],
+        replacement_values: Mapping[int, torch.Tensor],
+        target_layers: Sequence[int],
+    ) -> torch.Tensor:
+        if not clean_cache.layers:
+            return clean_cache.logits
+        target_layer_set = set(target_layers)
+        first_target = min(target_layer_set) if target_layer_set else self.depth
+        current = x.view(x.size(0), -1)
+        for layer_idx, layer in enumerate(self.hidden_layers):
+            if layer_idx < first_target:
+                current = clean_cache.layers[layer_idx].activation
+                continue
+            preactivation = layer(current)
+            routing_layer = routing_cache.layers[layer_idx]
+            if layer_idx in target_layer_set:
+                if self.activation == "relu":
+                    fresh_magnitude = preactivation.abs()
+                else:
+                    fresh_magnitude = apply_activation(preactivation, self.activation).abs()
+                current = self.compose_hidden_from_routing_and_magnitude(
+                    routing_layer,
+                    torch.where(
+                        replacement_masks[layer_idx],
+                        replacement_values[layer_idx].to(
+                            device=fresh_magnitude.device,
+                            dtype=fresh_magnitude.dtype,
+                        ),
+                        fresh_magnitude,
+                    ),
+                )
+            else:
+                current = self.project_preactivation_to_clean_routing(
+                    preactivation=preactivation,
+                    clean_layer=routing_layer,
+                )
+        return self.output_layer(current)
+
+
+def build_model_from_checkpoint_dict(checkpoint: dict[str, Any]) -> AnalysisFFNN:
+    model_config = checkpoint.get("model_config")
+    if not isinstance(model_config, dict):
+        raise ValueError("Checkpoint is missing a valid 'model_config' mapping")
+    model = AnalysisFFNN(
+        input_dim=int(model_config["input_dim"]),
+        hidden_dim=int(model_config["hidden_dim"]),
+        depth=int(model_config["depth"]),
+        activation=resolve_activation_spec(model_config.get("activation", "relu")),
+        num_classes=int(model_config.get("num_classes", 10)),
+    )
+    state = checkpoint.get("model_state")
+    if not isinstance(state, dict):
+        raise ValueError("Checkpoint is missing a valid 'model_state'")
+    model.load_state_dict(state)
+    return model
 
 
 def log(message: str) -> None:
@@ -227,6 +428,11 @@ def load_config(path: Path) -> AnalysisConfig:
     projected_scope = str(projected_raw.get("scope", "both")).strip().lower()
     if projected_scope not in {"single_layer", "all_layers", "both"}:
         raise ValueError("projected_magnitude.scope must be one of: single_layer, all_layers, both")
+    projected_mode = str(projected_raw.get("mode", "global_mean")).strip().lower()
+    if projected_mode not in PROJECTED_MAGNITUDE_MODES:
+        raise ValueError(
+            "projected_magnitude.mode must be one of: " + ", ".join(sorted(PROJECTED_MAGNITUDE_MODES))
+        )
     projected_calibration_split = str(projected_raw.get("calibration_split", "train")).strip().lower()
     if projected_calibration_split not in {"train", "test"}:
         raise ValueError("projected_magnitude.calibration_split must be 'train' or 'test'")
@@ -235,6 +441,7 @@ def load_config(path: Path) -> AnalysisConfig:
         raise ValueError("projected_magnitude.eval_split must be 'train' or 'test'")
     projected_magnitude = ProjectedMagnitudeConfig(
         enabled=bool(projected_raw.get("enabled", False)),
+        mode=projected_mode,
         replace_probs=[float(value) for value in projected_raw.get("replace_probs", [0.0, 0.01, 0.02, 0.05, 0.1, 0.2])],
         layers=str(projected_raw.get("layers", "all")),
         scope=projected_scope,
@@ -691,37 +898,48 @@ def evaluate_gate_flip_accuracy(
 
 
 @torch.no_grad()
-def compute_global_mean_magnitude(model: AnalysisFFNN, loader: DataLoader, device: torch.device) -> float:
+def compute_global_mean_magnitude(model: AnalysisFFNN, loader: DataLoader, device: torch.device) -> dict[int, float]:
     model.eval()
-    total_sum = 0.0
-    total_count = 0
+    layer_sums = [0.0 for _ in range(model.depth)]
+    layer_counts = [0 for _ in range(model.depth)]
     for x, _ in loader:
         x = x.to(device, non_blocking=True)
         clean_cache = model.forward_with_clean_cache(x)
-        for layer_artifact in clean_cache.layers:
+        for layer_idx, layer_artifact in enumerate(clean_cache.layers):
             magnitude = layer_artifact.intervention_magnitude
-            total_sum += float(magnitude.sum().item())
-            total_count += int(magnitude.numel())
-    if total_count == 0:
+            layer_sums[layer_idx] += float(magnitude.sum().item())
+            layer_counts[layer_idx] += int(magnitude.numel())
+    if not any(layer_counts):
         raise ValueError("Cannot compute global mean magnitude on an empty loader")
-    return total_sum / float(total_count)
+    return {
+        layer_idx: layer_sums[layer_idx] / float(layer_counts[layer_idx])
+        for layer_idx in range(model.depth)
+        if layer_counts[layer_idx] > 0
+    }
 
 
 def sample_partial_replacements(
     clean_cache: ForwardAnalysisArtifacts,
     target_layers: Sequence[int],
     replace_prob: float,
-    global_mean: float,
+    replacement_mode: str,
+    global_mean: Mapping[int, float] | None,
     generator: torch.Generator | None,
-) -> tuple[dict[int, torch.Tensor], int, int]:
-    replacements: dict[int, torch.Tensor] = {}
+) -> tuple[dict[int, torch.Tensor], dict[int, torch.Tensor], int, int]:
+    replacement_masks: dict[int, torch.Tensor] = {}
+    replacement_values: dict[int, torch.Tensor] = {}
     total_replaced = 0
     total_targeted = 0
     for layer_idx in target_layers:
         base = clean_cache.layers[layer_idx].intervention_magnitude
         total_targeted += int(base.numel())
         if replace_prob <= 0.0:
-            replacements[layer_idx] = base
+            replacement_masks[layer_idx] = torch.zeros(
+                base.shape,
+                dtype=torch.bool,
+                device=base.device,
+            )
+            replacement_values[layer_idx] = base
             continue
         mask = torch.rand(
             base.shape,
@@ -729,9 +947,23 @@ def sample_partial_replacements(
             device=base.device,
             dtype=torch.float32,
         ) < replace_prob
-        replacements[layer_idx] = torch.where(mask, torch.full_like(base, float(global_mean)), base)
+        if replacement_mode == "global_mean":
+            if global_mean is None:
+                raise ValueError("global_mean replacement mode requires a calibration mean")
+            replacement_tensor = torch.full_like(base, float(global_mean[layer_idx]))
+        elif replacement_mode == "gaussian":
+            replacement_tensor = torch.randn(
+                base.shape,
+                generator=generator,
+                device=base.device,
+                dtype=base.dtype,
+            ).abs()
+        else:
+            raise ValueError(f"Unsupported projected magnitude mode: {replacement_mode}")
+        replacement_masks[layer_idx] = mask
+        replacement_values[layer_idx] = replacement_tensor
         total_replaced += int(mask.sum().item())
-    return replacements, total_replaced, total_targeted
+    return replacement_masks, replacement_values, total_replaced, total_targeted
 
 
 @torch.no_grad()
@@ -741,7 +973,8 @@ def evaluate_projected_partial_global_mean_replacement(
     device: torch.device,
     target_layers: Sequence[int],
     replace_prob: float,
-    global_mean: float,
+    replacement_mode: str,
+    global_mean: Mapping[int, float] | None,
     generator: torch.Generator | None,
 ) -> tuple[float, float]:
     model.eval()
@@ -753,10 +986,11 @@ def evaluate_projected_partial_global_mean_replacement(
         x = x.to(device, non_blocking=True)
         y = y.to(device, non_blocking=True)
         clean_cache = model.forward_with_clean_cache(x)
-        replacement_magnitudes, replaced_count, targeted_count = sample_partial_replacements(
+        replacement_masks, replacement_values, replaced_count, targeted_count = sample_partial_replacements(
             clean_cache=clean_cache,
             target_layers=target_layers,
             replace_prob=replace_prob,
+            replacement_mode=replacement_mode,
             global_mean=global_mean,
             generator=generator,
         )
@@ -764,7 +998,8 @@ def evaluate_projected_partial_global_mean_replacement(
             x=x,
             clean_cache=clean_cache,
             routing_cache=clean_cache,
-            replacement_magnitudes=replacement_magnitudes,
+            replacement_masks=replacement_masks,
+            replacement_values=replacement_values,
             target_layers=target_layers,
         )
         total_correct += int((logits.argmax(dim=1) == y).sum().item())
@@ -1040,7 +1275,7 @@ def build_projected_magnitude_payload(
     calibration_examples: int,
     eval_examples: int,
     clean_accuracy: float,
-    global_mean: float,
+    global_mean: Mapping[int, float] | None,
     results: Sequence[Mapping[str, Any]],
 ) -> dict[str, Any]:
     return {
@@ -1059,10 +1294,19 @@ def build_projected_magnitude_payload(
         "eval_split": config.projected_magnitude.eval_split,
         "eval_examples": eval_examples,
         "projected_magnitude": {
-            "intervention_semantics": "partial global-mean magnitude replacement with clean-routing projection downstream",
+            "mode": config.projected_magnitude.mode,
+            "intervention_semantics": (
+                "partial layer-mean magnitude replacement with clean-routing projection downstream"
+                if config.projected_magnitude.mode == "global_mean"
+                else "partial abs(unit-gaussian) magnitude replacement with clean-routing projection downstream"
+            ),
             "calibration_split": config.projected_magnitude.calibration_split,
             "calibration_examples": calibration_examples,
-            "global_mean_magnitude": global_mean,
+            "layer_mean_magnitudes": (
+                {str(layer_idx + 1): float(value) for layer_idx, value in global_mean.items()}
+                if global_mean is not None
+                else None
+            ),
             "replace_probs": list(config.projected_magnitude.replace_probs),
             "layers": config.projected_magnitude.layers,
             "scope": config.projected_magnitude.scope,
@@ -1318,7 +1562,9 @@ def run_projected_magnitude_checkpoint(
     eval_loader = build_loader(eval_ds, batch_size=config.batch_size, num_workers=config.num_workers, device=device)
     model = build_model_from_checkpoint_dict(checkpoint).to(device)
     clean_accuracy = evaluate_clean_accuracy(model, eval_loader, device)
-    global_mean = compute_global_mean_magnitude(model, calibration_loader, device)
+    global_mean: dict[int, float] | None = None
+    if config.projected_magnitude.mode == "global_mean":
+        global_mean = compute_global_mean_magnitude(model, calibration_loader, device)
     projected_layers = parse_layer_spec(config.projected_magnitude.layers, model.depth)
     scopes = parse_scope(config.projected_magnitude.scope)
     results: list[dict[str, Any]] = []
@@ -1338,6 +1584,7 @@ def run_projected_magnitude_checkpoint(
                         device=device,
                         target_layers=target_layers,
                         replace_prob=float(replace_prob),
+                        replacement_mode=config.projected_magnitude.mode,
                         global_mean=global_mean,
                         generator=generator,
                     )

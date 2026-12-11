@@ -1,16 +1,20 @@
 dataset: cifar10
 data_root: data
-output_json: Resnet/results_inter/train_resnet_results_silu.json
+output_json: Resnet/results_0404/train_resnet_results_all.json
 # Single seed: `42`
 # Multiple seeds: `0,1,2` -> writes `..._seed0.json`, `..._seed1.json`, `..._seed2.json`
-seed: 0,1,2
+seed: 0
 
 architecture: resnet18
-activation: silu
+# Single activation: `relu`
+# Multiple activations: `gelu,silu,relu,tanh`
+# When multiple activations are provided, runs train serially once per activation
+# and writes activation-suffixed outputs such as `..._gelu.json`.
+activation: gelu,silu,relu,tanh
 pretrained: false
 num_classes: 10
 
-epochs: 200
+epochs: 5000
 n_eval: 5
 batch_size: 1024
 lr: 0.001
@@ -23,3 +27,12 @@ scheduler: cosine
 num_workers: 4
 device: cuda
 no_amp: false
+
+# Continuous repulsive regularizer on pooled residual-block activations.
+reg10_cont: true
+reg10_weight: 2500.0
+reg10_eps: 1.0e-8
+# Residual blocks in forward order, 1-indexed. Use `all`, `last`, or comma-separated ids.
+reg10_layers: all
+reg10_ramp_start_epoch: 0
+reg10_ramp_epochs: 250

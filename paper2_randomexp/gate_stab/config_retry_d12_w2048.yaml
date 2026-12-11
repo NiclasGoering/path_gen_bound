@@ -1,0 +1,37 @@
+# Retry config for the collapsed SVHN SiLU model at depth 12, width 2048.
+dataset: "svhn"
+num_classes: 10
+train_subset: 70000
+test_subset: 10000
+
+architecture: "ffnn"
+activation: "silu"
+widths: [2048]
+depths: [12]
+
+optimizer: "adam"
+learning_rate: 0.0002
+tanh_lr_scale: 0.2
+batch_size: 256
+epochs: 100
+weight_decay: 0.0
+gradient_clip_norm: 1.0
+seed: 42
+ffnn_auto_lr_scaling: true
+ffnn_lr_reference_width: 1024
+ffnn_lr_reference_depth: 6
+ffnn_lr_width_power: 0.5
+ffnn_lr_depth_power: 0.5
+ffnn_lr_scale_min: 0.1
+ffnn_lr_scale_max: 1.0
+
+erasure_fractions: [0.0, 0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
+erasure_repeats: 10
+knn_k: 5
+
+num_gpus: 1
+
+output_dir: "outputs_silusvhn2"
+save_final_models: true
+reuse_saved_models: false
+checkpoint_dtype: "float32"

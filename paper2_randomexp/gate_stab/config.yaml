@@ -1,0 +1,66 @@
+# =============================================================================
+# Sign-Code Erasure & Redundancy Experiment
+# =============================================================================
+# This experiment tests whether overparameterization makes the sign code
+# "error-correcting" — i.e., whether wider networks have redundant class
+# information spread across many sign bits, so that erasing a fraction of
+# bits still allows correct classification.
+#
+# We train FFNNs across a width/depth grid, extract sign codes, and measure:
+#   1. Erasure robustness (accuracy vs fraction of sign bits erased)
+#   2. Prototype code margin (Gamma_code = Delta_inter - 2*R_intra)
+#   3. Z_code (concentration-based score analogous to Z_1)
+#   4. Number of distinct sign codes on training set (injectivity saturation)
+#
+# Hardware: 3 GPUs available (cuda:0, cuda:1, cuda:2)
+# Strategy: round-robin assignment of (depth, width) jobs across GPUs,
+#           up to 3 jobs running in parallel (one per GPU).
+
+# --- Dataset ---
+dataset: "svhn"
+num_classes: 10
+train_subset: 70000       # full training set
+test_subset: 10000        # full test set
+
+# --- Architecture grid ---
+architecture: "ffnn"
+activation: "silu"
+widths:  [4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048,4096]
+depths:  [1, 2,3, 4,5, 6,7, 8,9, 10,11,12]
+
+
+# --- Training ---
+optimizer: "adamw"
+parameterization: "mup"
+mup_reference_width: 128
+learning_rate: 0.0003
+tanh_lr_scale: 0.2
+batch_size: 256
+epochs: 100
+weight_decay: 0.01
+gradient_clip_norm: 1.0
+seed: 42
+ffnn_auto_lr_scaling: true
+ffnn_lr_reference_width: 128
+ffnn_lr_reference_depth: 6
+ffnn_lr_width_power: 0.5
+ffnn_lr_depth_power: 0.5
+ffnn_lr_scale_min: 0.1
+ffnn_lr_scale_max: 1.0
+
+# --- Sign-code analysis ---
+# Erasure fractions to sweep
+erasure_fractions: [0.0, 0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
+# Number of random erasure masks to average over per fraction
+erasure_repeats: 10
+# k for sign-code kNN
+knn_k: 5
+
+# --- GPU assignment ---
+num_gpus: 3
+
+# --- Output ---
+output_dir: "outputs_silusvhn2"
+save_final_models: true
+reuse_saved_models: true
+checkpoint_dtype: "float32"   # set to "float16" to halve checkpoint size on future saves

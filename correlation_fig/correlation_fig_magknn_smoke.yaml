@@ -1,0 +1,146 @@
+output_json: /home/goring/path_gen_bound/correlation_fig/results_magknn_smoke/correlation_results.json
+python_executable: python
+
+families:
+  - ffnn
+  - resnet18_scaled
+  - vit
+
+architecture_grid:
+  ffnn:
+    widths: [32]
+    depths: [2]
+  resnet18_scaled:
+    widths: [4]
+    depths: [3]
+  vit:
+    widths: [32]
+    depths: [2]
+
+datasets:
+  - cifar10
+
+subset_sizes:
+  - 1000
+
+seeds:
+  - 0
+
+activations:
+  - silu
+
+gpu_ids:
+  - 0
+
+batch_size: 256
+eval_batch_size: 256
+max_epochs: 2
+lr: 0.0003
+tanh_lr_scale: 0.2
+weight_decay: 0.0001
+num_workers: 4
+no_amp: false
+early_stop_train_accuracy: 1.1
+gradient_clip_norm: 0.0
+eval_every_epochs: 1
+log_every_epochs: 1
+
+knn_k: 15
+purity_k_values: [1, 5, 15]
+knn_test_chunk_size: 512
+knn_train_block_size: 4096
+use_fp16_distance: true
+active_sign_knn_k: 5
+active_sign_entropy_threshold_bits: 0.01
+active_sign_informative_var_c_threshold: 0.01
+active_sign_entropy_threshold_sweep_min_bits: 0.01
+active_sign_entropy_threshold_sweep_max_bits: 0.5
+active_sign_entropy_threshold_sweep_num_points: 10
+projected_sign_knn_dim: 128
+projected_sign_knn_repeats: 1
+projected_sign_knn_input_block_size: 2048
+last_layer_spans: [1, 2, 3]
+
+compute_magnitude_knn: true
+magnitude_knn_metric: euclidean
+magnitude_knn_standardize: true
+magnitude_last_layer_spans: [1, 2, 3]
+magnitude_knn_test_chunk_size: 512
+magnitude_knn_train_block_size: 4096
+
+theory_rho_m_assumed: 0.0
+theory_nu_floor: 1.0e-6
+
+ffnn_hidden_dim: 32
+ffnn_depth: 2
+ffnn_auto_lr_scaling: true
+ffnn_lr_reference_width: 1024
+ffnn_lr_reference_depth: 6
+ffnn_lr_width_power: 0.5
+ffnn_lr_depth_power: 0.5
+ffnn_lr_scale_min: 0.1
+ffnn_lr_scale_max: 1.0
+ffnn_reg10: false
+ffnn_reg_erase: false
+
+resnet_pool_size: 2
+resnet_base_width: 1
+resnet_width_mult: 1
+resnet_blocks_per_stage: 2
+resnet_branch_beta: 1.0
+
+vit_patch_size: 4
+vit_embed_dim: 32
+vit_depth: 2
+vit_num_heads: 8
+vit_mlp_ratio: 4.0
+vit_dropout: 0.0
+vit_auto_lr_scaling: true
+vit_lr_reference_width: 1024
+vit_lr_reference_depth: 6
+vit_lr_width_power: 1.0
+vit_lr_depth_power: 0.5
+vit_lr_scale_min: 0.125
+vit_lr_scale_max: 1.0
+vit_auto_batch_scaling: true
+vit_batch_reference_width: 1024
+vit_batch_reference_depth: 6
+vit_batch_width_power: 1.0
+vit_batch_depth_power: 0.5
+vit_batch_size_min: 8
+vit_eval_batch_size_min: 16
+vit_token_indices:
+  - 0
+
+poll_interval_seconds: 5.0
+cleanup_temp: false
+save_epoch: false
+save_final_model: false
+
+profile_overrides:
+  resnet18_scaled:
+    cifar10:
+      batch_size: 64
+      eval_batch_size: 128
+      optimizer: sgd
+      lr: 0.1
+      momentum: 0.9
+      weight_decay: 0.0005
+      scheduler: cosine
+      warmup_epochs: 1
+      min_lr: 0.0001
+      early_stop_train_accuracy: 1.1
+  vit:
+    cifar10:
+      batch_size: 64
+      eval_batch_size: 128
+      optimizer: adamw
+      lr: 0.00015
+      weight_decay: 0.05
+      scheduler: cosine
+      warmup_epochs: 1
+      min_lr: 0.00001
+      label_smoothing: 0.1
+      early_stop_train_accuracy: 1.1
+      vit_dropout: 0.1
+      gradient_clip_norm: 1.0
